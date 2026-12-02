@@ -2,19 +2,45 @@
 
 An open **Agent Skill** for processing dual-layer **`[SI]` / `[H]` Video Skill** tutorials (YouTube/Bilibili URLs or local MP4/MKV/WebM renders) with up to **98% vision-token reduction**, transcript alignment, and a human-in-the-loop approval gate.
 
-Works with **Claude Code**, **Kimi Code**, **Cursor**, **Codex**, **Gemini CLI**, **Windsurf**, and any other coding agent supporting the [Agent Skills](https://skills.sh) format.
+Works with **Claude Code**, **Kimi Code**, **Cursor**, **Codex**, **Gemini CLI**, **Windsurf**, **Antigravity**, and any other coding agent supporting the [Agent Skills](https://skills.sh) format.
 
-## Quick Install
+## Installation
 
-Install in one command:
+Choose either the **universal skill** (works in any agent) or the **full plugin bundle** (adds deterministic lifecycle hooks & an isolated extractor subagent in Antigravity):
+
+| Feature | Universal Skill (`npx skills add`) | Full Plugin (`git clone` in Antigravity) |
+| :--- | :---: | :---: |
+| Works in Claude Code, Kimi Code, Cursor, Codex, Antigravity, etc. | Yes | Antigravity only |
+| OpenCV `[SI]` / `[H]` / `[H+SI]` extractor + `yt-dlp` + transcript aligner | Yes | Yes |
+| `SKILL.md` workflow, `plan.md` approval pause, references & examples | Yes | Yes |
+| Hard lifecycle hooks (`hooks.json`: raw-video read block, write gate, stop guard) | Prompt-enforced | **Hook-enforced** |
+| Always-on rules (`rules/AGENTS.md`) & isolated subagent (`video-skill-extractor`) | — | **Included** |
+
+### Option 1 — Universal Skill (Recommended for Any Agent)
 
 ```bash
 npx skills add Gordey007/video-skill
 ```
 
-Everything required to run the skill (`SKILL.md`, Python extraction & transcript scripts, format specs, plan template, and examples) is self-contained inside `skills/video-skill/`.
+Installs the self-contained `skills/video-skill/` bundle (`SKILL.md`, `scripts/`, `references/`, `examples/`). Everything needed to download, extract frames, align transcripts, plan, and build projects works out of the box.
 
-> **Runtime requirements:** Python 3.10+ and [`uv`](https://docs.astral.sh/uv/) (recommended — `uv run --script` automatically installs `yt-dlp`, `opencv-python-headless`, and `numpy` in an isolated cache without touching your project environment).
+### Option 2 — Full Antigravity Plugin (With Lifecycle Hooks & Subagent)
+
+Clone the entire repository into Antigravity's global plugins directory so `plugin.json`, `hooks.json`, `rules/AGENTS.md`, and `agents/video-skill-extractor.md` are active alongside the skill:
+
+**macOS / Linux:**
+```bash
+git clone https://github.com/Gordey007/video-skill.git ~/.gemini/config/plugins/video-skill
+```
+
+**Windows (PowerShell):**
+```powershell
+git clone https://github.com/Gordey007/video-skill.git "$env:USERPROFILE\.gemini\config\pluginsideo-skill"
+```
+
+The plugin loads automatically on the next turn.
+
+> **Runtime requirements (both options):** Python 3.10+ and [`uv`](https://docs.astral.sh/uv/) (recommended — `uv run --script` automatically installs `yt-dlp`, `opencv-python-headless`, and `numpy` in an isolated cache without touching your project environment).
 
 ## Quick Usage
 
@@ -38,6 +64,15 @@ Drop any Video Skill link into your coding agent:
 3. **Foreground-IoU Deduplication**: Masks out the badge and bottom subtitle bar and compares binary text masks (`1 - IoU`), ignoring card focus/opacity animations (`0.62 <-> 1.0`) and saving **1 crisp settled PNG per unique slide**.
 4. **Aligned Manifest & Plan**: Embeds per-frame `transcript_excerpt` lines in `tmp/video-skill/manifest.json`, drafts `tmp/video-skill/plan.md`, and **pauses for human approval** before creating project files or installing dependencies.
 
+## What the Optional Hooks Do (`hooks.json`)
+
+When installed as a full plugin, `hooks.json` adds lightweight stdlib-only (<30ms, silent outside Video Skill runs) guardrails on top of `SKILL.md`:
+
+- **`PreToolUse` (Raw Video Guard)**: Hard-blocks (`deny`) accidental reads of `tmp/video-skill/video.*` so the model never burns vision tokens on the raw MP4.
+- **`PreToolUse` (Approval Gate)**: Prompts confirmation (`ask`) if the agent tries to write project files outside `tmp/video-skill/` before `plan.md` is approved.
+- **`PostToolUse` & `PreInvocation` (State Machine)**: Tracks `extracted -> awaiting_approval -> approved` automatically when `plan.md` is written and when the user replies with approval.
+- **`Stop` (Completeness Guard)**: Prevents stopping right after frame extraction if `plan.md` has not been drafted yet (still pauses normally once `plan.md` is ready for approval).
+
 ## Repository Layout
 
 ```text
@@ -54,19 +89,12 @@ video-skill/
 │   │   └── troubleshooting.md             # yt-dlp, thresholds, Windows/Bash notes
 │   └── examples/
 │       └── sample-plan.md                 # Worked plan.md example
-├── plugin.json                            # Optional plugin bundle manifest
-├── hooks.json                             # Optional deterministic lifecycle hooks
-├── rules/AGENTS.md                        # Optional always-on guardrails
-├── agents/video-skill-extractor.md        # Optional isolated vision subagent for long videos
+├── plugin.json                            # Full plugin manifest (Antigravity)
+├── hooks.json                             # Deterministic lifecycle hooks
+├── rules/AGENTS.md                        # Always-on guardrails
+├── agents/video-skill-extractor.md        # Isolated vision subagent for long videos
 └── assets/logo.svg                        # Icon asset
 ```
-
-## Optional Plugin Bundle Extras
-
-Agents that support full plugin bundles (`plugin.json` + `hooks.json` + `rules/` + `agents/`) can also clone the entire repository into their plugins directory to enable:
-
-- **Lifecycle hooks (`hooks.json`)**: Hard-block accidental raw video reads (`tmp/video-skill/video.*`), enforce the `plan.md` approval gate on file writes, auto-detect user approval, and prevent stopping between extraction and planning.
-- **Extractor subagent (`agents/video-skill-extractor.md`)**: Isolates vision inspection for long courses (8+ keyframes) from the main context window.
 
 ## License
 
