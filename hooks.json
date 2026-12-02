@@ -1,9 +1,9 @@
-{
+﻿{
   "video-skill": {
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python scripts/hooks_guard.py pre-invocation",
+        "command": "python skills/video-skill/scripts/hooks_guard.py pre-invocation",
         "timeout": 10
       }
     ],
@@ -13,7 +13,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python scripts/hooks_guard.py pre-tool",
+            "command": "python skills/video-skill/scripts/hooks_guard.py pre-tool",
             "timeout": 10
           }
         ]
@@ -25,7 +25,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python scripts/hooks_guard.py post-tool",
+            "command": "python skills/video-skill/scripts/hooks_guard.py post-tool",
             "timeout": 10
           }
         ]
@@ -34,7 +34,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python scripts/hooks_guard.py stop",
+        "command": "python skills/video-skill/scripts/hooks_guard.py stop",
         "timeout": 10
       }
     ]

@@ -171,8 +171,7 @@ def cmd_pre_invocation(inp: dict[str, Any]) -> None:
         and VIDEO_URL_RE.search(user_text)
         and VIDEO_SKILL_HINT_RE.search(user_text)
     ):
-        plugin_root = os.environ.get("PLUGIN_ROOT", str(Path(__file__).resolve().parent.parent))
-        script_path = (Path(plugin_root) / "scripts" / "process_video_skill.py").as_posix()
+        script_path = (Path(__file__).resolve().parent / "process_video_skill.py").as_posix()
         _emit(
             {
                 "injectSteps": [

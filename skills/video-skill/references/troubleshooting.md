@@ -32,14 +32,14 @@ Check `classifier_used` in `tmp/video-skill/manifest.json`:
 
 `[SI]` frames display universal Bash snippets (designed for macOS/Linux Terminal and Windows Git Bash):
 
-- `cat <<'EOF' > streamer/brain.py ... EOF` → In Antigravity on Windows, **use `write_file`** directly instead of translating heredocs into PowerShell!
-- `mkdir -p streamer` → `write_file` creates parent directories automatically, or use `New-Item -ItemType Directory -Force streamer`.
+- `cat <<'EOF' > streamer/brain.py ... EOF` → On Windows, **use your native file-write tool** directly instead of translating heredocs into PowerShell!
+- `mkdir -p streamer` → File-write tools create parent directories automatically, or use `New-Item -ItemType Directory -Force streamer`.
 - `curl -LsSf https://astral.sh/uv/install.sh | sh` → Check `uv --version` first! If `uv` is already installed, skip reinstalling; if missing on Windows, use `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"` or `winget install astral-sh.uv`.
-- `echo '.env' >> .gitignore` → Edit `.gitignore` cleanly via `write_file`/`edit_file` (avoid PowerShell `>>` UTF-16 BOM encoding issues!).
+- `echo '.env' >> .gitignore` → Edit `.gitignore` cleanly via native file-edit/write tools (avoid PowerShell `>>` UTF-16 BOM encoding issues!).
 
 ## 4. Missing Dependencies (`cv2` / `yt_dlp`)
 
-- Preferred path: run via `uv run --script "<path>/scripts/process_video_skill.py" ...` — PEP 723 metadata automatically resolves `yt-dlp`, `opencv-python-headless`, and `numpy` in an isolated ephemeral environment without touching the user's project `.venv`.
+- Preferred path: run via `uv run --script "<SKILL_DIR>/scripts/process_video_skill.py" ...` — PEP 723 metadata automatically resolves `yt-dlp`, `opencv-python-headless`, and `numpy` in an isolated ephemeral environment without touching the user's project `.venv`.
 - If `uv` is not installed: install into a dedicated tool venv or run `python -m pip install -q yt-dlp opencv-python-headless numpy`.
 
 ## 5. Approval Gate State Stuck or Reset Needed
@@ -47,8 +47,8 @@ Check `classifier_used` in `tmp/video-skill/manifest.json`:
 If you want to inspect, manually approve, complete, or clear `tmp/video-skill/state.json`:
 
 ```bash
-python "<plugin_root>/scripts/hooks_guard.py" status
-python "<plugin_root>/scripts/hooks_guard.py" approve
-python "<plugin_root>/scripts/hooks_guard.py" complete
-python "<plugin_root>/scripts/hooks_guard.py" reset
+python "<SKILL_DIR>/scripts/hooks_guard.py" status
+python "<SKILL_DIR>/scripts/hooks_guard.py" approve
+python "<SKILL_DIR>/scripts/hooks_guard.py" complete
+python "<SKILL_DIR>/scripts/hooks_guard.py" reset
 ```

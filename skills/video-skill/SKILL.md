@@ -50,11 +50,11 @@ tmp/video-skill/
 
 ## Bundled Scripts & References
 
-Resolve relative paths from this `SKILL.md` directory:
+Resolve relative paths from this `SKILL.md` directory (`<SKILL_DIR>`):
 
-- Extractor script: [process_video_skill.py](../../scripts/process_video_skill.py)
-- Transcript cleaner: [clean_transcript.py](../../scripts/clean_transcript.py)
-- Hook/state helper: [hooks_guard.py](../../scripts/hooks_guard.py)
+- Extractor script: [process_video_skill.py](./scripts/process_video_skill.py)
+- Transcript cleaner: [clean_transcript.py](./scripts/clean_transcript.py)
+- Hook/state helper: [hooks_guard.py](./scripts/hooks_guard.py)
 - Visual & classifier spec: [format-spec.md](./references/format-spec.md)
 - Plan template: [plan-template.md](./references/plan-template.md)
 - Troubleshooting guide: [troubleshooting.md](./references/troubleshooting.md)
@@ -64,14 +64,14 @@ Resolve relative paths from this `SKILL.md` directory:
 
 ### Step 1: Run the Bundled Extractor
 
-Never rewrite or copy the extraction script into the workspace. Run [process_video_skill.py](../../scripts/process_video_skill.py) directly using `uv` (preferred — auto-provisions PEP 723 dependencies in an isolated cache) or `python` as fallback:
+Never rewrite or copy the extraction script into the workspace. Run [process_video_skill.py](./scripts/process_video_skill.py) directly using `uv` (preferred — auto-provisions PEP 723 dependencies in an isolated cache) or `python` as fallback:
 
 ```bash
 # Preferred (zero global installs):
-uv run --script "<SKILL_DIR>/../../scripts/process_video_skill.py" "<SOURCE>" --mode <si|si+h>
+uv run --script "<SKILL_DIR>/scripts/process_video_skill.py" "<SOURCE>" --mode <si|si+h>
 
 # Fallback if uv is unavailable:
-python "<SKILL_DIR>/../../scripts/process_video_skill.py" "<SOURCE>" --mode <si|si+h>
+python "<SKILL_DIR>/scripts/process_video_skill.py" "<SOURCE>" --mode <si|si+h>
 ```
 
 Useful flags:
@@ -85,11 +85,11 @@ If extraction fails or returns 0 `[SI]` frames, consult [troubleshooting.md](./r
 ### Step 2: Inspect Keyframes & Aligned Transcript (Single Parallel Turn)
 
 1. `process_video_skill.py` prints the exact `Manifest` path and every saved PNG path in stdout.
-2. **Large-video rule (`saved_total_frames >= 8`)**: Delegate Steps 2–3 to the bundled `video-skill-extractor` subagent so heavy vision inspection stays isolated from the main context window.
-3. For `< 8` frames, call `read_file` on `tmp/video-skill/manifest.json` **and all saved PNG paths printed in stdout in parallel in one turn**.
-   - **Never** call `read_file` on `tmp/video-skill/video.*`.
+2. **Large-video rule (`saved_total_frames >= 8`)**: If a `video-skill-extractor` subagent is available, delegate Steps 2–3 to it so heavy vision inspection stays isolated from the main context window.
+3. For `< 8` frames, inspect `tmp/video-skill/manifest.json` **and all saved PNG paths printed in stdout in parallel in one turn** using your file/image read tool.
+   - **Never** read or pass `tmp/video-skill/video.*` to a multimodal/file-read tool.
    - **Do NOT read `tmp/video-skill/transcript.txt`** in `-si` mode unless a frame's `transcript_excerpt` in `manifest.json` is empty or ambiguous.
-   - **Do NOT read `state.json` or `hooks_guard.py`** — lifecycle state is managed automatically by plugin hooks.
+   - **Do NOT read `state.json` or `hooks_guard.py`** — lifecycle state is managed automatically when hooks are enabled.
 4. For each frame, combine:
    - Exact visual commands, file paths, imports, types, and code from the PNG.
    - Its pre-aligned `transcript_excerpt` in `manifest.json`.
@@ -101,7 +101,7 @@ If extraction fails or returns 0 `[SI]` frames, consult [troubleshooting.md](./r
 Read [plan-template.md](./references/plan-template.md) (in parallel with Step 1 if desired) and write a complete, auditable implementation plan directly to `tmp/video-skill/plan.md` immediately after Step 2 (no extra intermediate reads). Include:
 - Audit metrics from `manifest.json` (mode, classifier, sampled/skipped/saved counts, token reduction %).
 - Every file to create/modify with exact paths and responsibilities.
-- Ordered shell commands and OS adaptations (e.g., mapping Bash `cat <<'EOF'` to `write_file` on Windows PowerShell).
+- Ordered shell commands and OS adaptations (e.g., mapping Bash `cat <<'EOF'` to native file-write tools on Windows PowerShell).
 - Required `.env` keys (placeholders only — never invent real secrets) and `.gitignore` hygiene.
 - Concrete verification commands (syntax/import check, unit/smoke test).
 
@@ -110,7 +110,7 @@ Read [plan-template.md](./references/plan-template.md) (in parallel with Step 1 
 **STOP immediately after writing `tmp/video-skill/plan.md`.**
 Do not run `uv init`, `uv add`, `pip install`, or create/edit project files outside `tmp/video-skill/` until the user approves.
 
-Present a concise summary of the audit stats from `manifest.json` with clickable `file://` links to `tmp/video-skill/frames/` and `tmp/video-skill/plan.md`, and ask:
+Present a concise summary of the audit stats from `manifest.json` pointing the user to `tmp/video-skill/frames/` and `tmp/video-skill/plan.md`, and ask:
 
 > Please review the extracted keyframes in `tmp/video-skill/frames/` and the implementation plan in `tmp/video-skill/plan.md`. Would you like to approve this plan and start implementation, or request changes first?
 
@@ -119,10 +119,10 @@ Present a concise summary of the audit stats from `manifest.json` with clickable
 Proceed **only** after explicit user approval (keep tool turns minimal and batched):
 
 1. Run setup/dependency commands (`uv init` / `uv add`, skipping `uv` reinstall if `uv` is already installed).
-2. Write all source files and `.env` (placeholder only) in **one parallel batch** of `write_file` calls, and ensure `.env` is listed in `.gitignore`. If a live smoke test requires a real API key (such as `DEEPSEEK_API_KEY`), pause and ask the user rather than fabricating a value.
+2. Write all source files and `.env` (placeholder only) in **one parallel batch** of file writes, and ensure `.env` is listed in `.gitignore`. If a live smoke test requires a real API key (such as `DEEPSEEK_API_KEY`), pause and ask the user rather than fabricating a value.
 3. Run your offline verification checks **chained with closing lifecycle state** in one command (passing `<WORKDIR>` if working in a subfolder; default is current directory):
    ```bash
-   <verification-command> && python "<SKILL_DIR>/../../scripts/hooks_guard.py" complete "<WORKDIR>"
+   <verification-command> && python "<SKILL_DIR>/scripts/hooks_guard.py" complete "<WORKDIR>"
    ```
    If an import or syntax error occurs, compare against the corresponding `tmp/video-skill/frames/si_*.png` frame and fix it.
 4. Keep `tmp/video-skill/` intact for audit unless the user asks to clean it up.
