@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""Stdlib-only Antigravity lifecycle hooks for the video-skill plugin.
+
+Designed to stay ultra-fast (<30ms) and completely silent outside active Video Skill
+workflows while deterministically enforcing:
+1. Never reading raw video files via read_file (prevents accidental token burn)
+2. Pausing for human approval after writing tmp/video-skill/plan.md
+3. Not stopping prematurely after frame extraction before plan.md is drafted
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+STATE_REL = Path("tmp/video-skill/state.json")
+VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi"}
+
+VIDEO_URL_RE = re.compile(
+    r"(https?://(?:www\.)?(?:youtube\.com/watch|youtu\.be/|bilibili\.com/video/)\S+|\S+\.(?:mp4|mkv|webm)\b)",
+    re.IGNORECASE,
+)
+VIDEO_SKILL_HINT_RE = re.compile(
+    r"(\bvideo[-_\s]?skill\b|видео[\s-]?скилл|\b-si\+h\b|\b-si\b|\[si\]|\[h\])",
+    re.IGNORECASE,
+)
+
+APPROVAL_RE = re.compile(
+    r"^\s*(?:yes|y|ok|okay|approve|approved|proceed|go|go ahead|lgtm|build it|do it|start|run it|"
+    r"да|ок|окей|одобряю|подтверждаю|согласен|давай|делай|запускай|выполняй|поехали|реализуй)\b",
+    re.IGNORECASE,
+)
+NEGATION_RE = re.compile(
+    r"\b(no|not|don't|stop|wait|change|revise|edit|modify|cancel|нет|не надо|подожди|измени|поправь|отмена)\b",
+    re.IGNORECASE,
+)
+
+
+def _read_stdin_json() -> dict[str, Any]:
+    raw = sys.stdin.read().strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def _emit(payload: dict[str, Any]) -> None:
+    print(json.dumps(payload, ensure_ascii=False))
+
+
+def _resolve_cwd(inp: dict[str, Any]) -> Path:
+    cwd = inp.get("cwd")
+    if cwd:
+        return Path(cwd)
+    workspaces = inp.get("workspacePaths") or []
+    if workspaces:
+        return Path(workspaces[0])
+    return Path.cwd()
+
+
+def _state_path(cwd: Path) -> Path:
+    return cwd / STATE_REL
+
+
+def _load_state(cwd: Path) -> dict[str, Any] | None:
+    path = _state_path(cwd)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _save_state(cwd: Path, state: dict[str, Any]) -> None:
+    path = _state_path(cwd)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    state["updated_at"] = datetime.now(timezone.utc).isoformat()
+    path.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _extract_target_path(tool_args: dict[str, Any]) -> Path | None:
+    for key in ("Path", "path", "TargetFile", "targetFile", "AbsolutePath", "file_path"):
+        val = tool_args.get(key)
+        if isinstance(val, str) and val.strip():
+            return Path(val)
+    return None
+
+
+def _is_inside(path: Path, directory: Path) -> bool:
+    try:
+        path.resolve().relative_to(directory.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _is_in_video_skill_tmp(path: Path) -> bool:
+    parts = [p.lower() for p in path.resolve().parts]
+    for i in range(len(parts) - 1):
+        if parts[i] == "tmp" and parts[i + 1] == "video-skill":
+            return True
+    return False
+
+
+def _find_state_for_target(cwd: Path, target: Path | None) -> tuple[Path, dict[str, Any]] | tuple[None, None]:
+    """Find the nearest active tmp/video-skill/state.json for target (or cwd)."""
+    candidates: list[Path] = []
+    if target is not None:
+        resolved = target if target.is_absolute() else (cwd / target)
+        cur = resolved.parent
+        cwd_res = cwd.resolve()
+        for _ in range(8):
+            candidates.append(cur)
+            if cur == cwd_res or cur.parent == cur:
+                break
+            cur = cur.parent
+    if cwd not in candidates:
+        candidates.append(cwd)
+
+    for base in candidates:
+        state = _load_state(base)
+        if state is not None:
+            return base, state
+    return None, None
+
+
+def cmd_pre_invocation(inp: dict[str, Any]) -> None:
+    cwd = _resolve_cwd(inp)
+    user_text = str(inp.get("lastUserInput") or "").strip()
+    state = _load_state(cwd)
+
+    # 1. If awaiting approval on tmp/video-skill/plan.md, detect explicit user approval
+    if state and state.get("status") == "awaiting_approval" and user_text:
+        if APPROVAL_RE.search(user_text) and not NEGATION_RE.search(user_text):
+            state["status"] = "approved"
+            state["approved_at"] = datetime.now(timezone.utc).isoformat()
+            _save_state(cwd, state)
+            _emit(
+                {
+                    "injectSteps": [
+                        {
+                            "systemMessage": {
+                                "systemMessage": (
+                                    "Video Skill approval received: tmp/video-skill/state.json is now 'approved'. "
+                                    "Execute tmp/video-skill/plan.md step by step, verify the build, and mark completion "
+                                    "with `python \"$PLUGIN_ROOT/scripts/hooks_guard.py\" complete`."
+                                )
+                            }
+                        }
+                    ]
+                }
+            )
+            return
+
+    # 2. On the first model invocation of a turn, remind the agent when a Video Skill URL/MP4 is given
+    invocation_num = int(inp.get("invocationNum") or 1)
+    if (
+        invocation_num == 1
+        and not state
+        and user_text
+        and VIDEO_URL_RE.search(user_text)
+        and VIDEO_SKILL_HINT_RE.search(user_text)
+    ):
+        plugin_root = os.environ.get("PLUGIN_ROOT", str(Path(__file__).resolve().parent.parent))
+        script_path = (Path(plugin_root) / "scripts" / "process_video_skill.py").as_posix()
+        _emit(
+            {
+                "injectSteps": [
+                    {
+                        "systemMessage": {
+                            "systemMessage": (
+                                "Video Skill request detected. Activate the `video-skill` skill and run the bundled "
+                                f"extractor (`uv run --script \"{script_path}\" <source> --mode <si|si+h>`). "
+                                "Inspect only the PNG keyframes in tmp/video-skill/frames/, draft tmp/video-skill/plan.md, "
+                                "and pause for user approval before modifying project files."
+                            )
+                        }
+                    }
+                ]
+            }
+        )
+        return
+
+    _emit({})
+
+
+def cmd_pre_tool(inp: dict[str, Any]) -> None:
+    tool_call = inp.get("toolCall") or {}
+    tool_name = str(tool_call.get("name") or "").lower()
+    tool_args = tool_call.get("args") or {}
+    target = _extract_target_path(tool_args)
+    cwd = _resolve_cwd(inp)
+
+    # Guard 1: NEVER allow read_file / view_file on raw video files inside any tmp/video-skill/
+    if tool_name in ("read_file", "view_file") and target is not None:
+        resolved_read = target if target.is_absolute() else (cwd / target)
+        if target.suffix.lower() in VIDEO_EXTS and _is_in_video_skill_tmp(resolved_read):
+            _emit(
+                {
+                    "decision": "deny",
+                    "reason": (
+                        "Video Skill token guard: never pass the raw downloaded video to read_file. "
+                        "Read tmp/video-skill/manifest.json and inspect only the deduplicated PNG keyframes "
+                        "inside tmp/video-skill/frames/."
+                    ),
+                }
+            )
+            return
+        _emit({"decision": "allow"})
+        return
+
+    # Guard 2: Approval gate for project writes while Video Skill plan is unapproved
+    state_root, state = _find_state_for_target(cwd, target)
+    if state and state_root and state.get("status") in ("extracted", "awaiting_approval") and target is not None:
+        resolved_target = target if target.is_absolute() else (cwd / target)
+        vs_dir = state_root / "tmp" / "video-skill"
+        # Allow writing/editing inside tmp/video-skill/ (plan.md, notes, etc.)
+        if _is_inside(resolved_target, vs_dir):
+            _emit({"decision": "allow"})
+            return
+        # Allow writing inside artifact directory if provided
+        art_dir = inp.get("artifactDirectoryPath")
+        if art_dir and _is_inside(resolved_target, Path(art_dir)):
+            _emit({"decision": "allow"})
+            return
+
+        _emit(
+            {
+                "decision": "ask",
+                "reason": (
+                    f"Video Skill approval gate (status: {state.get('status')}): "
+                    f"attempting to modify '{target.name}' before tmp/video-skill/plan.md is approved. "
+                    "Approve this write or confirm tmp/video-skill/plan.md first."
+                ),
+            }
+        )
+        return
+
+    _emit({"decision": "allow"})
+
+
+def cmd_post_tool(inp: dict[str, Any]) -> None:
+    tool_call = inp.get("toolCall") or {}
+    tool_args = tool_call.get("args") or {}
+    target = _extract_target_path(tool_args)
+    cwd = _resolve_cwd(inp)
+
+    if target is not None and not inp.get("error"):
+        resolved_target = (target if target.is_absolute() else (cwd / target)).resolve()
+        if resolved_target.name.lower() == "plan.md" and _is_in_video_skill_tmp(resolved_target):
+            # Sibling tmp/video-skill/ -> base workdir is two levels above plan.md
+            base_dir = resolved_target.parent.parent.parent
+            state = _load_state(base_dir)
+            if state and state.get("status") == "extracted":
+                state["status"] = "awaiting_approval"
+                state["plan_written_at"] = datetime.now(timezone.utc).isoformat()
+                _save_state(base_dir, state)
+
+    # Per Antigravity PostToolUse contract, always output {}
+    _emit({})
+
+
+def cmd_stop(inp: dict[str, Any]) -> None:
+    if inp.get("continuationActive"):
+        _emit({})
+        return
+    if inp.get("terminationReason") != "NO_TOOL_CALL":
+        _emit({})
+        return
+
+    cwd = _resolve_cwd(inp)
+    state = _load_state(cwd)
+    if not state:
+        _emit({})
+        return
+
+    # Only intervene if extraction finished but plan.md has NOT been drafted yet
+    if state.get("status") == "extracted":
+        plan_path = cwd / "tmp" / "video-skill" / "plan.md"
+        if not plan_path.exists():
+            _emit(
+                {
+                    "decision": "continue",
+                    "reason": (
+                        "Video Skill workflow incomplete: keyframes were extracted into tmp/video-skill/frames/ "
+                        "but tmp/video-skill/plan.md has not been drafted yet. Inspect the keyframes listed in "
+                        "tmp/video-skill/manifest.json, write tmp/video-skill/plan.md, and then pause for user approval."
+                    ),
+                }
+            )
+            return
+        # If plan.md already exists on disk, normalize state to awaiting_approval and allow stop
+        state["status"] = "awaiting_approval"
+        _save_state(cwd, state)
+
+    _emit({})
+
+
+def cmd_cli_status(cwd: Path) -> None:
+    state = _load_state(cwd)
+    print(json.dumps(state or {"status": "idle"}, indent=2, ensure_ascii=False))
+
+
+def cmd_cli_set_status(cwd: Path, new_status: str) -> None:
+    state = _load_state(cwd) or {}
+    state["status"] = new_status
+    _save_state(cwd, state)
+    print(f"Video Skill state updated: {new_status}")
+
+
+def cmd_cli_reset(cwd: Path) -> None:
+    path = _state_path(cwd)
+    if path.exists():
+        path.unlink()
+        print(f"Removed {path}")
+    else:
+        print("No active Video Skill state found.")
+
+
+def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+    if len(sys.argv) < 2:
+        _emit({})
+        return
+
+    sub = sys.argv[1]
+    if sub == "pre-invocation":
+        cmd_pre_invocation(_read_stdin_json())
+    elif sub == "pre-tool":
+        cmd_pre_tool(_read_stdin_json())
+    elif sub == "post-tool":
+        cmd_post_tool(_read_stdin_json())
+    elif sub == "stop":
+        cmd_stop(_read_stdin_json())
+    elif sub == "status":
+        cmd_cli_status(Path(sys.argv[2]) if len(sys.argv) > 2 else Path.cwd())
+    elif sub == "approve":
+        cmd_cli_set_status(Path(sys.argv[2]) if len(sys.argv) > 2 else Path.cwd(), "approved")
+    elif sub == "complete":
+        cmd_cli_set_status(Path(sys.argv[2]) if len(sys.argv) > 2 else Path.cwd(), "completed")
+    elif sub == "reset":
+        cmd_cli_reset(Path(sys.argv[2]) if len(sys.argv) > 2 else Path.cwd())
+    else:
+        _emit({})
+
+
+if __name__ == "__main__":
+    main()

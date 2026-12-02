@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none">
+  <!-- ~10% outer margin baked in; dark matte card reads crisply on both light and dark themes -->
+  <rect x="26" y="26" width="204" height="204" rx="40" fill="#06090D" stroke="#8B3DFF" stroke-width="10"/>
+  <!-- Inner subtle terminal frame -->
+  <rect x="44" y="44" width="168" height="168" rx="26" fill="#0B1016" stroke="#1E293B" stroke-width="3"/>
+  <!-- Top-right [SI] signature accent pill -->
+  <rect x="134" y="58" width="64" height="32" rx="8" fill="#170E29" stroke="#8B3DFF" stroke-width="3"/>
+  <text x="166" y="80" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="18" font-weight="700" fill="#C084FC">[SI]</text>
+  <!-- Play triangle / execution chevron in signature green -->
+  <polygon points="74,108 128,140 74,172" fill="#4ADE80"/>
+  <!-- Code bars representing extracted frames -->
+  <rect x="142" y="122" width="52" height="11" rx="5.5" fill="#F8FAFC"/>
+  <rect x="142" y="144" width="38" height="11" rx="5.5" fill="#4ADE80"/>
+  <rect x="142" y="166" width="46" height="11" rx="5.5" fill="#94A3B8"/>
+</svg>

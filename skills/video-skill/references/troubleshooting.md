@@ -1,0 +1,54 @@
+# Video Skill Troubleshooting Guide
+
+## 1. `yt-dlp` Download or Subtitle Failures
+
+### YouTube bot-check / 403 / age-restricted video
+- Update `yt-dlp` via `uv`: `uv run --refresh --script <script> ...`
+- If cookies are needed on the user's machine, do **not** bypass auth walls silently; tell the user `yt-dlp` was blocked and ask them either to download the MP4 locally (and pass the local file path to `process_video_skill.py`) or approve using `--cookies-from-browser`.
+
+### Subtitles unavailable (`transcript_status: "missing"`)
+- Many Video Skill frames include burned-in bottom subtitles on the PNG itself — check those directly when inspecting `frames/*.png`.
+- If the user has a local `.vtt`, `.srt`, `.json3`, or HyperFrames `narration.json`, re-run with `--reuse-video --subs <path>`.
+- Do **not** blindly invent missing context from guesses; explicitly flag `"Transcript: missing"` in `plan.md`.
+
+## 2. Zero `[SI]` Frames Detected or Unexpected Classification
+
+Check `classifier_used` in `tmp/video-skill/manifest.json`:
+
+1. **Non-standard or third-party Video Skill (no `#8B3DFF` purple `[SI]` badge)**:
+   - `auto` automatically falls back to `brightness_fallback` if zero frames have purple badges.
+   - If a stray purple graphic in one `[H]` scene accidentally triggered `badge` mode, override explicitly:
+     ```bash
+     uv run --script <script> "<source>" --reuse-video --classifier brightness --dark-threshold 95
+     ```
+2. **Heavy compression / low-res 480p video blurred the purple badge**:
+   - Re-download at `--max-height 1080` (or `720`) or switch to `--classifier brightness`.
+3. **Too many duplicate `[SI]` frames (e.g., cursor blink or animated progress bar)**:
+   - Increase `--si-diff` slightly (e.g., `--si-diff 0.22`).
+4. **Two distinct `[SI]` slides merged into one (very tiny 1-line edit on a huge code block)**:
+   - Lower `--si-diff` slightly (e.g., `--si-diff 0.08`) or decrease `--interval 0.5`.
+
+## 3. Windows PowerShell vs Universal Bash in `[SI]` Frames
+
+`[SI]` frames display universal Bash snippets (designed for macOS/Linux Terminal and Windows Git Bash):
+
+- `cat <<'EOF' > streamer/brain.py ... EOF` → In Antigravity on Windows, **use `write_file`** directly instead of translating heredocs into PowerShell!
+- `mkdir -p streamer` → `write_file` creates parent directories automatically, or use `New-Item -ItemType Directory -Force streamer`.
+- `curl -LsSf https://astral.sh/uv/install.sh | sh` → Check `uv --version` first! If `uv` is already installed, skip reinstalling; if missing on Windows, use `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"` or `winget install astral-sh.uv`.
+- `echo '.env' >> .gitignore` → Edit `.gitignore` cleanly via `write_file`/`edit_file` (avoid PowerShell `>>` UTF-16 BOM encoding issues!).
+
+## 4. Missing Dependencies (`cv2` / `yt_dlp`)
+
+- Preferred path: run via `uv run --script "<path>/scripts/process_video_skill.py" ...` — PEP 723 metadata automatically resolves `yt-dlp`, `opencv-python-headless`, and `numpy` in an isolated ephemeral environment without touching the user's project `.venv`.
+- If `uv` is not installed: install into a dedicated tool venv or run `python -m pip install -q yt-dlp opencv-python-headless numpy`.
+
+## 5. Approval Gate State Stuck or Reset Needed
+
+If you want to inspect, manually approve, complete, or clear `tmp/video-skill/state.json`:
+
+```bash
+python "<plugin_root>/scripts/hooks_guard.py" status
+python "<plugin_root>/scripts/hooks_guard.py" approve
+python "<plugin_root>/scripts/hooks_guard.py" complete
+python "<plugin_root>/scripts/hooks_guard.py" reset
+```

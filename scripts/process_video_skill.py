@@ -1,0 +1,694 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#   "yt-dlp>=2024.10.0",
+#   "opencv-python-headless>=4.9.0",
+#   "numpy>=1.26.0",
+# ]
+# ///
+"""Extract deduplicated [SI] / [H] / [H+SI] keyframes and aligned transcript for Video Skills.
+
+Works on both remote URLs (YouTube, Bilibili, etc. via yt-dlp) and local video files
+(.mp4, .mkv, .webm, .mov). Designed for token-efficient AI/SI agent consumption.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from clean_transcript import (  # noqa: E402
+    load_transcript,
+    pick_best_subtitle,
+    render_transcript_text,
+    slice_transcript,
+)
+
+# Visual signature constants calibrated against the Video Skill format spec
+# (pure dark matte #06090D [SI], pure white #FFFFFF [H], titanium [H+SI], purple #8B3DFF badge)
+BADGE_Y_RANGE = (0.012, 0.095)
+BADGE_X_RANGE = (0.840, 0.995)
+CONTENT_Y_RANGE = (0.085, 0.855)  # Exclude top-right audience badge and bottom subtitle bar
+CONTENT_X_RANGE = (0.060, 0.940)  # Exclude left/right card border-accent focus bars
+
+PURPLE_HUE_RANGE = (118, 152)  # OpenCV H in [0..179]; #8B3DFF sits around H=132
+PURPLE_MIN_SAT = 65
+PURPLE_MIN_VAL = 65
+PURPLE_BADGE_RATIO_MIN = 0.012  # ~1.2% of badge ROI (>= ~300px at 1080p, ~140px at 720p)
+HYBRID_BADGE_ASPECT_MIN = 2.65  # [SI] pill aspect w/h ≈ 2.1; wider [H+SI] pill w/h ≈ 3.0+
+
+SI_MAX_MEAN_BRIGHTNESS = 48.0
+SI_MIN_DARK_PIXEL_RATIO = 0.72
+SI_DARK_PIXEL_CUTOFF = 32
+SI_TEXT_MASK_CUTOFF = 55  # Above card borders (~35), well below dimmed opacity=0.62 text (~155)
+
+# Deduplication thresholds
+SI_FG_JACCARD_DIFF_THRESHOLD = 0.08  # Same-slide focus shifts ≈ 0.007–0.015; new slides ≈ 0.85–0.95
+H_GRAY_ABS_DIFF_THRESHOLD = 6.5      # Mean absdiff (0..255) on content ROI for [H]/[H+SI]
+BRIGHTNESS_FALLBACK_THRESHOLD = 90.0
+MIN_NON_BLACK_BRIGHTNESS = 3.5       # Skip pure-black fade/blank frames
+
+URL_RE = re.compile(r"^https?://", re.IGNORECASE)
+
+
+@dataclass
+class SampledMeta:
+    frame_idx: int
+    timestamp_sec: int
+    mean_brightness: float
+    dark_ratio: float
+    purple_ratio: float
+    badge_aspect: float
+    badge_white_ratio: float
+    content_thumb: Any  # downscaled uint8 grayscale content ROI
+    text_mask: Any      # downscaled uint8 binary mask (0 or 1) for [SI] IoU dedupe
+    content_mean: float
+    frame_type: str = "h"
+
+
+def _require_cv_deps() -> tuple[Any, Any]:
+    try:
+        import cv2
+        import numpy as np
+        return cv2, np
+    except ImportError as exc:
+        raise RuntimeError(
+            "Missing OpenCV/NumPy. Run with `uv run --script <script>` or install: "
+            "`pip install yt-dlp opencv-python-headless numpy`."
+        ) from exc
+
+
+def _detect_js_runtime() -> str | None:
+    for rt in ("deno", "node", "bun", "quickjs"):
+        if shutil.which(rt):
+            return rt
+    return None
+
+
+def download_remote_media(
+    url: str,
+    out_dir: Path,
+    langs: list[str],
+    max_height: int,
+    skip_download_if_cached: bool,
+) -> tuple[Path, Path | None]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cached_videos = (
+        list(out_dir.glob("video.mp4"))
+        + list(out_dir.glob("video.mkv"))
+        + list(out_dir.glob("video.webm"))
+    )
+    cached_subs = list(out_dir.glob("video*.vtt")) + list(out_dir.glob("video*.srt")) + list(out_dir.glob("video*.json3"))
+
+    if skip_download_if_cached and cached_videos:
+        return cached_videos[0], pick_best_subtitle(cached_subs, langs)
+
+    # Clear stale downloads before fetching fresh media
+    for old in cached_videos + cached_subs:
+        old.unlink(missing_ok=True)
+
+    # Narrow subtitle selection to original-language auto-sub + primary manual lang
+    # (wide globs like "en.*,ru.*,zh.*" request 6-10 tracks and trigger YouTube HTTP 429).
+    primary_lang = langs[0] if langs else "en"
+    sub_langs = f".*-orig,{primary_lang}"
+    video_template = str(out_dir / "video.%(ext)s")
+    # Prefer H.264 (avc1) over AV1 (av01): ~5x faster CPU OpenCV decoding at identical 1080p clarity.
+    fmt = (
+        f"bestvideo[height<={max_height}][vcodec^=avc1][ext=mp4]/"
+        f"bestvideo[height<={max_height}][ext=mp4]/"
+        f"bestvideo[height<={max_height}]/"
+        f"best[height<={max_height}]"
+    )
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "yt_dlp",
+        "--no-playlist",
+        "--ignore-errors",
+        "--concurrent-fragments",
+        "4",
+        "--retries",
+        "2",
+        "--extractor-retries",
+        "1",
+        "-f",
+        fmt,
+        "--write-subs",
+        "--write-auto-subs",
+        "--sub-langs",
+        sub_langs,
+        "--sub-format",
+        "vtt/srt/json3/best",
+        "-o",
+        video_template,
+    ]
+    js_rt = _detect_js_runtime()
+    if js_rt:
+        cmd.extend(["--js-runtimes", js_rt])
+    cmd.append(url)
+
+    result = subprocess.run(cmd, capture_output=True, text=True)
+
+    video_files = (
+        list(out_dir.glob("video.mp4"))
+        + list(out_dir.glob("video.mkv"))
+        + list(out_dir.glob("video.webm"))
+    )
+    if not video_files:
+        err_tail = (result.stderr or result.stdout or "").strip()[-800:]
+        raise RuntimeError(f"yt-dlp failed to download video into {out_dir}:\n{err_tail}")
+
+    sub_files = (
+        list(out_dir.glob("video*.vtt"))
+        + list(out_dir.glob("video*.srt"))
+        + list(out_dir.glob("video*.json3"))
+    )
+    return video_files[0], pick_best_subtitle(sub_files, langs)
+
+
+def find_local_subtitle(video_path: Path, explicit_subs: Path | None, langs: list[str]) -> Path | None:
+    if explicit_subs:
+        if not explicit_subs.exists():
+            raise FileNotFoundError(f"Subtitle file not found: {explicit_subs}")
+        return explicit_subs
+
+    stem = video_path.stem
+    parent = video_path.parent
+    candidates = [
+        p
+        for ext in ("*.vtt", "*.srt", "*.json3")
+        for p in parent.glob(ext)
+        if p.stem.startswith(stem)
+    ]
+    if candidates:
+        return pick_best_subtitle(candidates, langs)
+
+    # Auto-detect HyperFrames narration.json in nearby parent folders (e.g., output/<proj>/en-16x9.mp4)
+    for ancestor in (parent, parent.parent, parent.parent.parent):
+        narration = ancestor / "narration.json"
+        if narration.exists():
+            return narration
+    return None
+
+
+def _measure_sample(cv2: Any, np: Any, frame: Any, frame_idx: int, timestamp_sec: int) -> SampledMeta:
+    h, w = frame.shape[:2]
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    mean_b = float(np.mean(gray))
+    dark_ratio = float(np.mean(gray <= SI_DARK_PIXEL_CUTOFF))
+
+    # Top-right badge ROI
+    by1, by2 = int(h * BADGE_Y_RANGE[0]), max(int(h * BADGE_Y_RANGE[1]), int(h * BADGE_Y_RANGE[0]) + 1)
+    bx1, bx2 = int(w * BADGE_X_RANGE[0]), max(int(w * BADGE_X_RANGE[1]), int(w * BADGE_X_RANGE[0]) + 1)
+    badge_roi = frame[by1:by2, bx1:bx2]
+    badge_hsv = cv2.cvtColor(badge_roi, cv2.COLOR_BGR2HSV)
+    badge_gray = cv2.cvtColor(badge_roi, cv2.COLOR_BGR2GRAY)
+
+    purple_mask = (
+        (badge_hsv[:, :, 0] >= PURPLE_HUE_RANGE[0])
+        & (badge_hsv[:, :, 0] <= PURPLE_HUE_RANGE[1])
+        & (badge_hsv[:, :, 1] >= PURPLE_MIN_SAT)
+        & (badge_hsv[:, :, 2] >= PURPLE_MIN_VAL)
+    )
+    purple_ratio = float(np.mean(purple_mask))
+
+    # Measure purple badge bounding-box aspect ratio: [SI] is compact (~2.1), [H+SI] is wide (~3.0+)
+    badge_aspect = 0.0
+    if purple_ratio >= PURPLE_BADGE_RATIO_MIN:
+        ys, xs = np.where(purple_mask)
+        bw = int(xs.max() - xs.min() + 1)
+        bh = int(ys.max() - ys.min() + 1)
+        badge_aspect = bw / max(1, bh)
+
+    # Detect white badge text inside a dark/titanium badge (helps distinguish [H+SI] from [SI])
+    badge_white_mask = (badge_hsv[:, :, 1] < 45) & (badge_gray > 205)
+    badge_white_ratio = float(np.mean(badge_white_mask))
+
+    # Content ROI excluding top badge, bottom subtitle bar, and left/right card border focus bars
+    cy1, cy2 = int(h * CONTENT_Y_RANGE[0]), int(h * CONTENT_Y_RANGE[1])
+    cx1, cx2 = int(w * CONTENT_X_RANGE[0]), int(w * CONTENT_X_RANGE[1])
+    content = gray[cy1:cy2, cx1:cx2]
+    content_mean = float(np.mean(content))
+
+    # Compute high-res binary text mask BEFORE downscaling so dimmed opacity=0.62 strokes stay crisp!
+    # Also exclude the leftmost 6% border-accent stripe region where GSAP toggles #4ADE80 focus bars.
+    full_text_mask = (content > SI_TEXT_MASK_CUTOFF).astype(np.uint8) * 255
+    thumb_w = 480
+    thumb_h = max(1, int(round(content.shape[0] * (thumb_w / content.shape[1]))))
+    thumb = cv2.resize(content, (thumb_w, thumb_h), interpolation=cv2.INTER_AREA)
+
+    # Downscale the full-res binary mask with INTER_AREA and threshold > 0 (acts like max-pool)
+    mask_small = cv2.resize(full_text_mask, (thumb_w, thumb_h), interpolation=cv2.INTER_AREA)
+    raw_mask = (mask_small > 10).astype(np.uint8)
+    kernel = np.ones((2, 2), np.uint8)
+    text_mask = cv2.dilate(raw_mask, kernel, iterations=1)
+
+    return SampledMeta(
+        frame_idx=frame_idx,
+        timestamp_sec=timestamp_sec,
+        mean_brightness=mean_b,
+        dark_ratio=dark_ratio,
+        purple_ratio=purple_ratio,
+        badge_aspect=badge_aspect,
+        badge_white_ratio=badge_white_ratio,
+        content_thumb=thumb,
+        text_mask=text_mask,
+        content_mean=content_mean,
+    )
+
+
+def _classify_samples(
+    samples: list[SampledMeta],
+    classifier_mode: str,
+    dark_threshold: float,
+) -> str:
+    has_any_purple_badge = any(s.purple_ratio >= PURPLE_BADGE_RATIO_MIN for s in samples)
+
+    if classifier_mode == "badge" or (classifier_mode == "auto" and has_any_purple_badge):
+        used = "badge"
+        for s in samples:
+            if s.mean_brightness < MIN_NON_BLACK_BRIGHTNESS:
+                s.frame_type = "blank"
+            elif s.purple_ratio >= PURPLE_BADGE_RATIO_MIN:
+                is_wide_hybrid_badge = s.badge_aspect >= HYBRID_BADGE_ASPECT_MIN
+                is_dark_matte = (
+                    s.mean_brightness <= SI_MAX_MEAN_BRIGHTNESS
+                    and s.dark_ratio >= SI_MIN_DARK_PIXEL_RATIO
+                )
+                if is_dark_matte and not is_wide_hybrid_badge:
+                    s.frame_type = "si"
+                else:
+                    s.frame_type = "h+si"
+            else:
+                s.frame_type = "h"
+        return used
+
+    # Brightness-only fallback for third-party Video Skills without purple #8B3DFF badges
+    for s in samples:
+        if s.mean_brightness < MIN_NON_BLACK_BRIGHTNESS:
+            s.frame_type = "blank"
+        elif s.mean_brightness <= dark_threshold:
+            s.frame_type = "si"
+        else:
+            s.frame_type = "h"
+    return "brightness_fallback"
+
+
+def _frames_are_same_slide(
+    cv2: Any,
+    np: Any,
+    a: SampledMeta,
+    b: SampledMeta,
+    si_iou_diff: float,
+    h_diff: float,
+) -> bool:
+    if a.frame_type != b.frame_type:
+        return False
+
+    if a.frame_type == "si":
+        union = int(np.sum((a.text_mask | b.text_mask) > 0))
+        if union == 0:
+            return True
+        xor = int(np.sum((a.text_mask ^ b.text_mask) > 0))
+        jaccard_diff = xor / union
+        return jaccard_diff < si_iou_diff
+
+    # [H] and [H+SI]: grayscale content-ROI mean absdiff
+    diff = float(np.mean(cv2.absdiff(a.content_thumb, b.content_thumb)))
+    return diff < h_diff
+
+
+def _pick_best_frame_in_segment(cv2: Any, np: Any, seg: list[SampledMeta]) -> SampledMeta:
+    if len(seg) == 1:
+        return seg[0]
+
+    ftype = seg[0].frame_type
+    if ftype == "si":
+        # Prefer maximum text contrast (post-fade-in and when cards reach full opacity=1.0).
+        # Skip the very first/last boundary sample if segment has >=3 samples to avoid cut transitions.
+        pool = seg[1:-1] if len(seg) >= 3 else seg
+        return max(pool, key=lambda s: (s.content_mean, s.timestamp_sec))
+
+    # For [H] / [H+SI] motion graphics, prefer the most settled frame in the latter half of the beat
+    # (after entrance animations finish, before exit fade starts).
+    n = len(seg)
+    best = seg[min(n - 1, max(0, int(n * 0.7)))]
+    best_score = float("inf")
+    for idx, s in enumerate(seg):
+        neighbors = []
+        if idx > 0:
+            neighbors.append(float(np.mean(cv2.absdiff(s.content_thumb, seg[idx - 1].content_thumb))))
+        if idx < n - 1:
+            neighbors.append(float(np.mean(cv2.absdiff(s.content_thumb, seg[idx + 1].content_thumb))))
+        motion = sum(neighbors) / max(1, len(neighbors))
+        # Slight preference for ~70% into the segment where text/diagrams have settled
+        pos_penalty = abs((idx / max(1, n - 1)) - 0.7) * 1.5
+        score = motion + pos_penalty
+        if score < best_score:
+            best_score = score
+            best = s
+    return best
+
+
+def extract_keyframes(
+    video_path: Path,
+    out_dir: Path,
+    mode: str,
+    include_hybrid: bool,
+    interval_sec: float,
+    classifier_mode: str,
+    dark_threshold: float,
+    si_iou_diff: float,
+    h_diff: float,
+    cues: list[dict[str, Any]],
+) -> dict[str, Any]:
+    cv2, np = _require_cv_deps()
+    frames_dir = out_dir / "frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    for existing in frames_dir.glob("*.png"):
+        existing.unlink()
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise RuntimeError(f"Failed to open video: {video_path}")
+
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    if fps <= 0:
+        fps = 30.0
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    duration_sec = round(total_frames / fps, 2) if total_frames > 0 else 0.0
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+
+    frame_step = max(1, int(round(fps * interval_sec)))
+
+    # Pass 1: fast sequential grab at 1 FPS to collect lightweight metrics & thumbnails
+    samples: list[SampledMeta] = []
+    frame_idx = 0
+    while True:
+        if not cap.grab():
+            break
+        if frame_idx % frame_step == 0:
+            ok, frame = cap.retrieve()
+            if not ok:
+                break
+            ts_sec = int(round(frame_idx / fps))
+            samples.append(_measure_sample(cv2, np, frame, frame_idx, ts_sec))
+        frame_idx += 1
+
+    classifier_used = _classify_samples(samples, classifier_mode, dark_threshold)
+
+    # Filter according to requested mode
+    keep_types = {"si"}
+    if mode == "si+h":
+        keep_types.update({"h", "h+si"})
+    elif include_hybrid:
+        keep_types.add("h+si")
+
+    skipped_human = 0
+    skipped_hybrid = 0
+    skipped_blank = 0
+    eligible: list[SampledMeta] = []
+    for s in samples:
+        if s.frame_type == "blank":
+            skipped_blank += 1
+        elif s.frame_type in keep_types:
+            eligible.append(s)
+        elif s.frame_type == "h":
+            skipped_human += 1
+        elif s.frame_type == "h+si":
+            skipped_hybrid += 1
+
+    # Cluster contiguous identical slides into segments [start_sec..end_sec]
+    segments: list[list[SampledMeta]] = []
+    for s in eligible:
+        if (
+            segments
+            and (s.timestamp_sec - segments[-1][-1].timestamp_sec) <= max(3, int(round(interval_sec * 3)))
+            and _frames_are_same_slide(cv2, np, segments[-1][-1], s, si_iou_diff, h_diff)
+        ):
+            segments[-1].append(s)
+        else:
+            segments.append([s])
+
+    # Also skip non-contiguous identical [SI] repeats only if literally identical to immediately prior saved slide
+    selected_segments: list[tuple[list[SampledMeta], SampledMeta]] = []
+    last_saved_by_type: dict[str, SampledMeta] = {}
+    skipped_duplicates = 0
+
+    for seg in segments:
+        best = _pick_best_frame_in_segment(cv2, np, seg)
+        skipped_duplicates += len(seg) - 1
+        prev_saved = last_saved_by_type.get(best.frame_type)
+        if prev_saved is not None and _frames_are_same_slide(cv2, np, prev_saved, best, si_iou_diff, h_diff):
+            skipped_duplicates += 1
+            continue
+        selected_segments.append((seg, best))
+        last_saved_by_type[best.frame_type] = best
+
+    # Pass 2: seek directly to the exact selected best frames and save lossless PNGs
+    saved_frames: list[dict[str, Any]] = []
+    for seg, best in selected_segments:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, best.frame_idx)
+        ok, frame = cap.read()
+        if not ok:
+            continue
+
+        prefix = "hsi" if best.frame_type == "h+si" else best.frame_type
+        filename = f"{prefix}_{best.timestamp_sec:04d}s.png"
+        filepath = frames_dir / filename
+        cv2.imwrite(str(filepath), frame)
+
+        start_sec = seg[0].timestamp_sec
+        end_sec = seg[-1].timestamp_sec
+        excerpt = slice_transcript(cues, start_sec, end_sec, pad_sec=2.0)
+
+        saved_frames.append(
+            {
+                "file": filepath.as_posix(),
+                "filename": filename,
+                "type": best.frame_type,
+                "timestamp_sec": best.timestamp_sec,
+                "start_sec": start_sec,
+                "end_sec": end_sec,
+                "segment_samples": len(seg),
+                "brightness": round(best.mean_brightness, 2),
+                "dark_ratio": round(best.dark_ratio, 3),
+                "purple_badge_ratio": round(best.purple_ratio, 4),
+                "transcript_excerpt": excerpt,
+            }
+        )
+
+    cap.release()
+
+    sampled_total = len(samples)
+    saved_si = sum(1 for f in saved_frames if f["type"] == "si")
+    saved_h = sum(1 for f in saved_frames if f["type"] == "h")
+    saved_hsi = sum(1 for f in saved_frames if f["type"] == "h+si")
+    saved_total = len(saved_frames)
+    reduction_pct = (
+        round((1.0 - (saved_total / sampled_total)) * 100.0, 1) if sampled_total > 0 else 0.0
+    )
+
+    return {
+        "schema_version": 2,
+        "video_file": video_path.as_posix(),
+        "resolution": f"{width}x{height}",
+        "fps": round(fps, 2),
+        "duration_sec": duration_sec,
+        "mode": mode,
+        "include_hybrid": include_hybrid or mode == "si+h",
+        "classifier_used": classifier_used,
+        "sample_interval_sec": interval_sec,
+        "transcript_status": "available" if cues else "missing",
+        "transcript_cues_count": len(cues),
+        "stats": {
+            "sampled_frames_total": sampled_total,
+            "skipped_blank_frames": skipped_blank,
+            "skipped_human_frames": skipped_human,
+            "skipped_hybrid_frames": skipped_hybrid,
+            "skipped_duplicate_frames": skipped_duplicates,
+            "saved_si_frames": saved_si,
+            "saved_h_frames": saved_h,
+            "saved_hsi_frames": saved_hsi,
+            "saved_total_frames": saved_total,
+            "token_reduction_percent": reduction_pct,
+        },
+        "frames": saved_frames,
+    }
+
+
+def write_state(out_dir: Path, source: str, mode: str, manifest: dict[str, Any]) -> None:
+    state = {
+        "status": "extracted",
+        "source": source,
+        "mode": mode,
+        "out_dir": out_dir.as_posix(),
+        "manifest_path": (out_dir / "manifest.json").as_posix(),
+        "plan_path": (out_dir / "plan.md").as_posix(),
+        "saved_total_frames": manifest["stats"]["saved_total_frames"],
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    (out_dir / "state.json").write_text(
+        json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+
+
+def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+    parser = argparse.ArgumentParser(
+        description="Extract deduplicated Video Skill keyframes and aligned transcript."
+    )
+    parser.add_argument("source", help="YouTube/video URL or local video file path (.mp4/.mkv/.webm)")
+    parser.add_argument(
+        "--mode",
+        choices=["si", "si+h"],
+        default="si",
+        help="si = dark [SI] agent frames only (default); si+h = [SI] + [H] + [H+SI] frames",
+    )
+    parser.add_argument(
+        "--include-hybrid",
+        action="store_true",
+        help="Also keep [H+SI] hybrid frames when running in --mode si",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=Path("tmp/video-skill"),
+        help="Output workspace directory (default: tmp/video-skill)",
+    )
+    parser.add_argument(
+        "--subs",
+        type=Path,
+        default=None,
+        help="Optional explicit subtitle or HyperFrames narration.json path (for local videos)",
+    )
+    parser.add_argument(
+        "--langs",
+        default="en,ru,zh",
+        help="Comma-separated preferred subtitle language codes (default: en,ru,zh)",
+    )
+    parser.add_argument(
+        "--max-height",
+        type=int,
+        default=1080,
+        help="Max video height when downloading via yt-dlp (default: 1080)",
+    )
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=1.0,
+        help="Sampling interval in seconds (default: 1.0)",
+    )
+    parser.add_argument(
+        "--classifier",
+        choices=["auto", "badge", "brightness"],
+        default="auto",
+        help="Frame classifier strategy: auto (purple badge w/ brightness fallback), badge, or brightness",
+    )
+    parser.add_argument(
+        "--dark-threshold",
+        type=float,
+        default=BRIGHTNESS_FALLBACK_THRESHOLD,
+        help="Mean grayscale threshold for brightness fallback classifier (default: 90.0)",
+    )
+    parser.add_argument(
+        "--si-diff",
+        type=float,
+        default=SI_FG_JACCARD_DIFF_THRESHOLD,
+        help="Foreground text mask Jaccard diff threshold for [SI] deduplication (default: 0.14)",
+    )
+    parser.add_argument(
+        "--h-diff",
+        type=float,
+        default=H_GRAY_ABS_DIFF_THRESHOLD,
+        help="Grayscale absdiff threshold for [H]/[H+SI] deduplication (default: 6.5)",
+    )
+    parser.add_argument(
+        "--reuse-video",
+        action="store_true",
+        help="Reuse already-downloaded video/subs in --out-dir if present",
+    )
+    parser.add_argument(
+        "--audit-only",
+        action="store_true",
+        help="Do not write state.json approval-gate lock (useful for auditing your own rendered MP4)",
+    )
+    args = parser.parse_args()
+
+    out_dir: Path = args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    langs = [x.strip() for x in args.langs.split(",") if x.strip()]
+
+    if URL_RE.match(args.source):
+        video_path, sub_path = download_remote_media(
+            args.source, out_dir, langs, args.max_height, args.reuse_video
+        )
+    else:
+        video_path = Path(args.source).expanduser().resolve()
+        if not video_path.exists():
+            raise FileNotFoundError(f"Local video file not found: {video_path}")
+        sub_path = find_local_subtitle(video_path, args.subs, langs)
+
+    cues = load_transcript(sub_path)
+    transcript_path = out_dir / "transcript.txt"
+    transcript_path.write_text(render_transcript_text(cues), encoding="utf-8")
+
+    manifest = extract_keyframes(
+        video_path=video_path,
+        out_dir=out_dir,
+        mode=args.mode,
+        include_hybrid=args.include_hybrid,
+        interval_sec=args.interval,
+        classifier_mode=args.classifier,
+        dark_threshold=args.dark_threshold,
+        si_iou_diff=args.si_diff,
+        h_diff=args.h_diff,
+        cues=cues,
+    )
+    manifest["source"] = args.source
+    manifest["subtitle_file"] = sub_path.as_posix() if sub_path else None
+    manifest["transcript_file"] = transcript_path.as_posix()
+
+    manifest_path = out_dir / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    if not args.audit_only:
+        write_state(out_dir, args.source, args.mode, manifest)
+
+    s = manifest["stats"]
+    print(f"Source: {args.source}")
+    print(f"Output dir: {out_dir.as_posix()}")
+    print(f"Classifier: {manifest['classifier_used']} | Mode: {manifest['mode']}")
+    print(f"Resolution: {manifest['resolution']} | Duration: {manifest['duration_sec']}s")
+    print(f"Transcript: {manifest['transcript_status']} ({manifest['transcript_cues_count']} cues)")
+    print(f"Sampled frames ({args.interval}s step): {s['sampled_frames_total']}")
+    print(f"Skipped blank / [H] / [H+SI]: {s['skipped_blank_frames']} / {s['skipped_human_frames']} / {s['skipped_hybrid_frames']}")
+    print(f"Skipped duplicates: {s['skipped_duplicate_frames']}")
+    print(f"Saved [SI] / [H] / [H+SI]: {s['saved_si_frames']} / {s['saved_h_frames']} / {s['saved_hsi_frames']} (total: {s['saved_total_frames']})")
+    print(f"Token/frame reduction: {s['token_reduction_percent']}%")
+    print(f"Manifest: {manifest_path.as_posix()}")
+    if manifest["frames"]:
+        print("Extracted frames (read in parallel with manifest.json):")
+        for fr in manifest["frames"]:
+            print(f"  - {fr['file']} [{fr['type']}, {fr['start_sec']}s-{fr['end_sec']}s]")
+
+
+if __name__ == "__main__":
+    main()

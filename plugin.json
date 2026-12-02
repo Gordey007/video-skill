@@ -1,0 +1,18 @@
+{
+  "name": "video-skill",
+  "displayName": "Video Skill",
+  "version": "0.1.0",
+  "description": "Process dual-layer [SI]/[H] Video Skill tutorials (YouTube URLs or local MP4s) by extracting deduplicated keyframes, aligning transcripts, drafting an auditable plan.md, and gating implementation behind human approval.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Process this Video Skill tutorial in token-saving -si mode: <youtube-url>",
+    "Analyze both [SI] code and [H] architecture frames (-si+h) from <video-url-or-path>",
+    "Audit my local HyperFrames course render MP4 to verify every [SI] keyframe is cleanly parsable"
+  ],
+  "author": {
+    "name": "gorde",
+    "url": "https://github.com/Gordey007"
+  },
+  "homepage": "https://github.com/Gordey007/video-skill",
+  "repository": "https://github.com/Gordey007/video-skill"
+}
