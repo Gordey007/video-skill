@@ -42,13 +42,15 @@ Check `classifier_used` in `tmp/video-skill/manifest.json`:
 - Preferred path: run via `uv run --script "<SKILL_DIR>/scripts/process_video_skill.py" ...` — PEP 723 metadata automatically resolves `yt-dlp`, `opencv-python-headless`, and `numpy` in an isolated ephemeral environment without touching the user's project `.venv`.
 - If `uv` is not installed: install into a dedicated tool venv or run `python -m pip install -q yt-dlp opencv-python-headless numpy`.
 
-## 5. Approval Gate State Stuck or Reset Needed
+## 5. Approval Gate / HITL State Management
 
-If you want to inspect, manually approve, complete, or clear `tmp/video-skill/state.json`:
+Inspect, manually approve, pause on a HITL blocker, resume, complete, or clear `tmp/video-skill/state.json`:
 
 ```bash
-python "<SKILL_DIR>/scripts/hooks_guard.py" status
-python "<SKILL_DIR>/scripts/hooks_guard.py" approve
-python "<SKILL_DIR>/scripts/hooks_guard.py" complete
-python "<SKILL_DIR>/scripts/hooks_guard.py" reset
+python "<SKILL_DIR>/scripts/hooks_guard.py" status "<WORKDIR>"
+python "<SKILL_DIR>/scripts/hooks_guard.py" approve "<WORKDIR>"
+python "<SKILL_DIR>/scripts/hooks_guard.py" pause "<WORKDIR>" "Waiting for DEEPSEEK_API_KEY in .env"
+python "<SKILL_DIR>/scripts/hooks_guard.py" resume "<WORKDIR>"
+python "<SKILL_DIR>/scripts/hooks_guard.py" complete "<WORKDIR>"
+python "<SKILL_DIR>/scripts/hooks_guard.py" reset "<WORKDIR>"
 ```

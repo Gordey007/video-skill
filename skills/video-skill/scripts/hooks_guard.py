@@ -11,7 +11,6 @@ workflows while deterministically enforcing:
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -31,14 +30,21 @@ VIDEO_SKILL_HINT_RE = re.compile(
 )
 
 APPROVAL_RE = re.compile(
-    r"^\s*(?:yes|y|ok|okay|approve|approved|proceed|go|go ahead|lgtm|build it|do it|start|run it|"
-    r"да|ок|окей|одобряю|подтверждаю|согласен|давай|делай|запускай|выполняй|поехали|реализуй)\b",
+    r"^\s*(?:yes|y|ok|okay|approve|approved|proceed|go|go ahead|lgtm|build it|do it|start|run it|ready|"
+    r"да|ок|окей|одобряю|подтверждаю|согласен|давай|делай|запускай|выполняй|поехали|реализуй|готово|сделал|сделала)\b",
+    re.IGNORECASE,
+)
+RESUME_RE = re.compile(
+    r"\b(?:done|ready|fixed|added|installed|configured|logged in|continue|resume|go ahead|proceed|ok|okay|yes|"
+    r"готово|сделал|сделала|добавил|добавила|установил|установила|настроил|настроила|вошел|вошла|запустил|запустила|"
+    r"продолжай|давай дальше|дальше|ок|окей|да)\b",
     re.IGNORECASE,
 )
 NEGATION_RE = re.compile(
-    r"\b(no|not|don't|stop|wait|change|revise|edit|modify|cancel|нет|не надо|подожди|измени|поправь|отмена)\b",
+    r"\b(no|not|don't|stop|wait|change|revise|edit|modify|cancel|abort|нет|не надо|подожди|измени|поправь|отмена|стоп)\b",
     re.IGNORECASE,
 )
+CANCEL_RE = re.compile(r"^\s*(?:cancel|abort|stop|отмена|стоп|хватит)\b", re.IGNORECASE)
 
 
 def _read_stdin_json() -> dict[str, Any]:
@@ -138,12 +144,14 @@ def cmd_pre_invocation(inp: dict[str, Any]) -> None:
     cwd = _resolve_cwd(inp)
     user_text = str(inp.get("lastUserInput") or "").strip()
     state = _load_state(cwd)
+    guard_path = Path(__file__).resolve().as_posix()
 
-    # 1. If awaiting approval on tmp/video-skill/plan.md, detect explicit user approval
+    # 1a. If awaiting approval on tmp/video-skill/plan.md, detect explicit user approval
     if state and state.get("status") == "awaiting_approval" and user_text:
         if APPROVAL_RE.search(user_text) and not NEGATION_RE.search(user_text):
-            state["status"] = "approved"
+            state["status"] = "executing"
             state["approved_at"] = datetime.now(timezone.utc).isoformat()
+            state["blocker"] = None
             _save_state(cwd, state)
             _emit(
                 {
@@ -151,9 +159,36 @@ def cmd_pre_invocation(inp: dict[str, Any]) -> None:
                         {
                             "systemMessage": {
                                 "systemMessage": (
-                                    "Video Skill approval received: tmp/video-skill/state.json is now 'approved'. "
-                                    "Execute tmp/video-skill/plan.md step by step, verify the build, and mark completion "
-                                    "with `python \"$PLUGIN_ROOT/scripts/hooks_guard.py\" complete`."
+                                    "Video Skill approval received: tmp/video-skill/state.json is now 'executing'. "
+                                    "Verify any completed human prerequisites, execute tmp/video-skill/plan.md step by step "
+                                    "while updating its checkboxes and Execution Log. If a mid-run human blocker occurs, "
+                                    f"pause via `python \"{guard_path}\" pause \"<workdir>\" \"<reason>\"`; when verified, "
+                                    f"close via `python \"{guard_path}\" complete \"<workdir>\"`."
+                                )
+                            }
+                        }
+                    ]
+                }
+            )
+            return
+
+    # 1b. If paused on a mid-run HITL blocker, resume when the user responds
+    if state and state.get("status") == "blocked_hitl" and user_text:
+        if not CANCEL_RE.search(user_text) and (RESUME_RE.search(user_text) or len(user_text) >= 4):
+            prev_blocker = state.get("blocker") or "human action requested"
+            state["status"] = "executing"
+            state["blocker"] = None
+            state["resumed_at"] = datetime.now(timezone.utc).isoformat()
+            _save_state(cwd, state)
+            _emit(
+                {
+                    "injectSteps": [
+                        {
+                            "systemMessage": {
+                                "systemMessage": (
+                                    f"HITL follow-up received (previous blocker: {prev_blocker}). "
+                                    "Verify the human action/input, record the outcome in tmp/video-skill/plan.md "
+                                    "Execution Log (amending the plan if scope or steps changed), and continue execution."
                                 )
                             }
                         }
@@ -180,8 +215,8 @@ def cmd_pre_invocation(inp: dict[str, Any]) -> None:
                             "systemMessage": (
                                 "Video Skill request detected. Activate the `video-skill` skill and run the bundled "
                                 f"extractor (`uv run --script \"{script_path}\" <source> --mode <si|si+h>`). "
-                                "Inspect only the PNG keyframes in tmp/video-skill/frames/, draft tmp/video-skill/plan.md, "
-                                "and pause for user approval before modifying project files."
+                                "Inspect only the PNG keyframes in tmp/video-skill/frames/, separate human prerequisites "
+                                "from agent work, draft the living tmp/video-skill/plan.md, and pause for human prep/approval."
                             )
                         }
                     }
@@ -218,12 +253,17 @@ def cmd_pre_tool(inp: dict[str, Any]) -> None:
         _emit({"decision": "allow"})
         return
 
-    # Guard 2: Approval gate for project writes while Video Skill plan is unapproved
+    # Guard 2: Approval & HITL gate for project writes while waiting on human approval or HITL action
     state_root, state = _find_state_for_target(cwd, target)
-    if state and state_root and state.get("status") in ("extracted", "awaiting_approval") and target is not None:
+    if (
+        state
+        and state_root
+        and state.get("status") in ("extracted", "awaiting_approval", "blocked_hitl")
+        and target is not None
+    ):
         resolved_target = target if target.is_absolute() else (cwd / target)
         vs_dir = state_root / "tmp" / "video-skill"
-        # Allow writing/editing inside tmp/video-skill/ (plan.md, notes, etc.)
+        # Allow writing/editing inside tmp/video-skill/ (plan.md, Execution Log, visual.html, etc.)
         if _is_inside(resolved_target, vs_dir):
             _emit({"decision": "allow"})
             return
@@ -233,16 +273,20 @@ def cmd_pre_tool(inp: dict[str, Any]) -> None:
             _emit({"decision": "allow"})
             return
 
-        _emit(
-            {
-                "decision": "ask",
-                "reason": (
-                    f"Video Skill approval gate (status: {state.get('status')}): "
-                    f"attempting to modify '{target.name}' before tmp/video-skill/plan.md is approved. "
-                    "Approve this write or confirm tmp/video-skill/plan.md first."
-                ),
-            }
-        )
+        status = state.get("status")
+        if status == "blocked_hitl":
+            blocker = state.get("blocker") or "unresolved human prerequisite"
+            reason = (
+                f"Video Skill HITL pause (blocked_hitl: {blocker}): "
+                f"attempting to modify '{target.name}' while waiting for human follow-up."
+            )
+        else:
+            reason = (
+                f"Video Skill approval gate (status: {status}): "
+                f"attempting to modify '{target.name}' before tmp/video-skill/plan.md is approved. "
+                "Approve this write or confirm tmp/video-skill/plan.md first."
+            )
+        _emit({"decision": "ask", "reason": reason})
         return
 
     _emit({"decision": "allow"})
@@ -310,11 +354,17 @@ def cmd_cli_status(cwd: Path) -> None:
     print(json.dumps(state or {"status": "idle"}, indent=2, ensure_ascii=False))
 
 
-def cmd_cli_set_status(cwd: Path, new_status: str) -> None:
+def cmd_cli_set_status(cwd: Path, new_status: str, blocker: str | None = None) -> None:
     state = _load_state(cwd) or {}
     state["status"] = new_status
+    if new_status == "blocked_hitl":
+        state["blocker"] = blocker or "Waiting for human action"
+        state["paused_at"] = datetime.now(timezone.utc).isoformat()
+    elif new_status in ("executing", "approved", "completed"):
+        state["blocker"] = None
     _save_state(cwd, state)
-    print(f"Video Skill state updated: {new_status}")
+    extra = f" ({state['blocker']})" if state.get("blocker") else ""
+    print(f"Video Skill state updated: {new_status}{extra}")
 
 
 def cmd_cli_reset(cwd: Path) -> None:
@@ -346,7 +396,13 @@ def main() -> None:
     elif sub == "status":
         cmd_cli_status(Path(sys.argv[2]) if len(sys.argv) > 2 else Path.cwd())
     elif sub == "approve":
-        cmd_cli_set_status(Path(sys.argv[2]) if len(sys.argv) > 2 else Path.cwd(), "approved")
+        cmd_cli_set_status(Path(sys.argv[2]) if len(sys.argv) > 2 else Path.cwd(), "executing")
+    elif sub == "pause":
+        workdir = Path(sys.argv[2]) if len(sys.argv) > 2 else Path.cwd()
+        reason = " ".join(sys.argv[3:]).strip() if len(sys.argv) > 3 else "Waiting for human action"
+        cmd_cli_set_status(workdir, "blocked_hitl", blocker=reason)
+    elif sub == "resume":
+        cmd_cli_set_status(Path(sys.argv[2]) if len(sys.argv) > 2 else Path.cwd(), "executing")
     elif sub == "complete":
         cmd_cli_set_status(Path(sys.argv[2]) if len(sys.argv) > 2 else Path.cwd(), "completed")
     elif sub == "reset":

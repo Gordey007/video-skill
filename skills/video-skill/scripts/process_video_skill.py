@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import platform
 import re
 import shutil
 import subprocess
@@ -96,6 +97,21 @@ def _detect_js_runtime() -> str | None:
         if shutil.which(rt):
             return rt
     return None
+
+
+def probe_environment(workdir: Path) -> dict[str, Any]:
+    """Fast stdlib-only preflight snapshot so primary analysis knows what is already installed."""
+    probe_tools = ("uv", "python", "git", "node", "npm", "bun", "docker", "ffmpeg", "gh", "curl")
+    tools = {name: bool(shutil.which(name)) for name in probe_tools}
+    return {
+        "os": platform.system(),
+        "os_release": platform.release(),
+        "python_version": platform.python_version(),
+        "cwd": workdir.resolve().as_posix(),
+        "has_env_file": (workdir / ".env").exists(),
+        "has_gitignore": (workdir / ".gitignore").exists(),
+        "tools": tools,
+    }
 
 
 def download_remote_media(
@@ -532,15 +548,17 @@ def extract_keyframes(
     }
 
 
-def write_state(out_dir: Path, source: str, mode: str, manifest: dict[str, Any]) -> None:
+def write_state(out_dir: Path, source: str, mode: str, goal: str, manifest: dict[str, Any]) -> None:
     state = {
         "status": "extracted",
+        "goal": goal,
         "source": source,
         "mode": mode,
         "out_dir": out_dir.as_posix(),
         "manifest_path": (out_dir / "manifest.json").as_posix(),
         "plan_path": (out_dir / "plan.md").as_posix(),
         "saved_total_frames": manifest["stats"]["saved_total_frames"],
+        "blocker": None,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     (out_dir / "state.json").write_text(
@@ -612,13 +630,19 @@ def main() -> None:
         "--si-diff",
         type=float,
         default=SI_FG_JACCARD_DIFF_THRESHOLD,
-        help="Foreground text mask Jaccard diff threshold for [SI] deduplication (default: 0.14)",
+        help="Foreground text mask Jaccard diff threshold for [SI] deduplication (default: 0.08)",
     )
     parser.add_argument(
         "--h-diff",
         type=float,
         default=H_GRAY_ABS_DIFF_THRESHOLD,
         help="Grayscale absdiff threshold for [H]/[H+SI] deduplication (default: 6.5)",
+    )
+    parser.add_argument(
+        "--goal",
+        choices=["build", "guide", "explain", "audit"],
+        default="build",
+        help="Session intent: build (default), guide (co-build), explain (no project writes), audit (QA only)",
     )
     parser.add_argument(
         "--reuse-video",
@@ -635,6 +659,7 @@ def main() -> None:
     out_dir: Path = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     langs = [x.strip() for x in args.langs.split(",") if x.strip()]
+    env_info = probe_environment(Path.cwd())
 
     if URL_RE.match(args.source):
         video_path, sub_path = download_remote_media(
@@ -663,19 +688,25 @@ def main() -> None:
         cues=cues,
     )
     manifest["source"] = args.source
+    manifest["goal"] = "audit" if args.audit_only else args.goal
     manifest["subtitle_file"] = sub_path.as_posix() if sub_path else None
     manifest["transcript_file"] = transcript_path.as_posix()
+    manifest["environment"] = env_info
 
     manifest_path = out_dir / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    if not args.audit_only:
-        write_state(out_dir, args.source, args.mode, manifest)
+    skip_state = args.audit_only or args.goal in ("explain", "audit")
+    if not skip_state:
+        write_state(out_dir, args.source, args.mode, args.goal, manifest)
 
     s = manifest["stats"]
+    detected = [k for k, v in env_info["tools"].items() if v]
+    missing = [k for k, v in env_info["tools"].items() if not v]
     print(f"Source: {args.source}")
     print(f"Output dir: {out_dir.as_posix()}")
-    print(f"Classifier: {manifest['classifier_used']} | Mode: {manifest['mode']}")
+    print(f"Classifier: {manifest['classifier_used']} | Mode: {manifest['mode']} | Goal: {manifest['goal']}")
+    print(f"Env: {env_info['os']} (Py {env_info['python_version']}) | detected: {', '.join(detected) or 'none'} | missing: {', '.join(missing) or 'none'}")
     print(f"Resolution: {manifest['resolution']} | Duration: {manifest['duration_sec']}s")
     print(f"Transcript: {manifest['transcript_status']} ({manifest['transcript_cues_count']} cues)")
     print(f"Sampled frames ({args.interval}s step): {s['sampled_frames_total']}")

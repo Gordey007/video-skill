@@ -1,12 +1,12 @@
 {
   "name": "video-skill",
   "displayName": "Video Skill",
-  "version": "0.1.0",
-  "description": "Process dual-layer [SI]/[H] Video Skill tutorials (YouTube URLs or local MP4s) by extracting deduplicated keyframes, aligning transcripts, drafting an auditable plan.md, and gating implementation behind human approval.",
+  "version": "0.2.0",
+  "description": "Process, co-build, or explain dual-layer [SI]/[H] Video Skill tutorials (YouTube URLs or local MP4s) with OpenCV keyframe deduplication, primary human-prerequisite analysis, living plan.md + execution log, mid-run HITL pause/resume hooks, and opt-in HTML visualizations.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "Process this Video Skill tutorial in token-saving -si mode: <youtube-url>",
-    "Analyze both [SI] code and [H] architecture frames (-si+h) from <video-url-or-path>",
+    "Run primary analysis and build this Video Skill in -si mode: <youtube-url>",
+    "Help me understand and co-build this Video Skill step-by-step: <youtube-url>",
     "Audit my local HyperFrames course render MP4 to verify every [SI] keyframe is cleanly parsable"
   ],
   "author": {

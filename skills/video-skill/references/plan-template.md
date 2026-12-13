@@ -1,68 +1,82 @@
-# Implementation Plan Template (`tmp/video-skill/plan.md`)
+# Living Implementation Plan Template (`tmp/video-skill/plan.md`)
 
-Use this exact structure when drafting `tmp/video-skill/plan.md` before the mandatory approval gate. Keep every path, package name, and command verbatim from the extracted `[SI]` frames.
+Use this structure when drafting `tmp/video-skill/plan.md` before the Phase 3 Prep & Approval Gate, and **keep updating Sections 2, 5, 7, and 8 during Phase 4 execution**. Keep every path, package name, and command verbatim from the extracted `[SI]` frames.
 
 ```markdown
-# Video Skill Implementation Plan
+# Video Skill Living Plan
 
-## 1. Audit Summary
+> **Goal**: `build` *(or `guide`)* | **Status**: `awaiting_approval` *(updates to `executing` -> `blocked_hitl` -> `completed`)*
+
+## 1. Audit Summary & Environment Preflight
 - **Source**: `<URL or local file path>`
 - **Mode**: `-si` *(or `-si+h`)* | **Classifier**: `badge` *(or `brightness_fallback`)*
 - **Transcript**: `available (<N> cues)` *(or `missing — relying on on-frame subtitles`)*
+- **Environment Preflight** *(from `manifest.json -> environment`)*:
+  - OS: `<Windows / macOS / Linux>` | Python `<version>`
+  - Already detected: `<uv, git, ...>` *(skip reinstalling these!)*
+  - Missing (if needed by video): `<none / tool names>`
 - **Frame Audit**:
   - Sampled (1 FPS): `<sampled_frames_total>`
   - Skipped: `<skipped_human_frames>` `[H]`, `<skipped_hybrid_frames>` `[H+SI]`, `<skipped_blank_frames>` blank, `<skipped_duplicate_frames>` duplicates
   - Saved in `tmp/video-skill/frames/`: `<saved_si_frames>` `[SI]`, `<saved_h_frames>` `[H]`, `<saved_hsi_frames>` `[H+SI]` (total: `<saved_total_frames>`)
   - **Vision Token / Frame Reduction**: `<token_reduction_percent>%`
 
-## 2. Extracted Keyframe Map
+## 2. Human Prerequisites (Action Required from You)
+*(If none are required, write "None — everything can be run locally by the agent.")*
+
+| # | Prerequisite | Why Needed | Status | Offline / Placeholder Fallback |
+| :--- | :--- | :--- | :--- | :--- |
+| H1 | Create `<Provider>` API key and paste into `<project>/.env` (`<KEY_NAME>=...`) | Required for live API smoke test | `[ ]` Pending | Proceed with placeholder in `.env` and run offline mocked checks only |
+| H2 | *(e.g. Log in / start local service / install GUI app)* | `<reason>` | `[ ]` Pending | `<fallback or "Required before Step N">` |
+
+## 3. Extracted Keyframe Map
 | Frame | Window | Type | Extracted Artifact / Purpose |
 | :--- | :--- | :--- | :--- |
-| `si_0056s.png` | `00:56 – 01:08` | `[SI]` | Project initialization (`uv init`, `uv add ...`) |
-| `si_0125s.png` | `01:57 – 02:11` | `[SI]` | `.env`, `.gitignore`, and `llm.py` (`get_llm`) |
+| `si_0095s.png` | `01:25 – 01:38` | `[SI]` | Project initialization (`uv init`, `uv add ...`) |
+| `si_0156s.png` | `02:27 – 02:45` | `[SI]` | `.env`, `.gitignore`, `config.py`, `models.py` |
 
-## 3. Architecture & Context
-- Core goal and module boundaries (1–4 bullet points).
+## 4. Architecture & Context
+- Core goal and module boundaries (1–4 concise bullets adapted to the user's level).
 - *(If `-si+h`)* Key rationale or constraints extracted from `[H]` frames.
-- *(If any OCR/transcript discrepancy was resolved)* Note which visual frame took precedence.
+- *(If any visual-vs-transcript discrepancy was resolved)* Note that `[SI]` frame text took precedence.
 
-## 4. Dependencies & Environment
-- **Runtime / Tooling**: e.g. Python 3.11+, `uv`
-- **Packages**: exact package names from `[SI]` frames (e.g., `langchain`, `langchain-deepseek`, `python-dotenv`)
-- **Environment Variables (`.env`)**:
-  - `DEEPSEEK_API_KEY` — placeholder written to `.env` (real key required from user for live API test); `.env` added to `.gitignore`.
+## 5. Living Execution Plan
+Use `- [ ]` (pending), `- [x]` (done), `- [!]` (blocked on HITL — see Execution Log).
 
-## 5. Files to Create or Modify
-- `<project_root>/.gitignore` — ignore `.env`
-- `<project_root>/.env` — placeholder `DEEPSEEK_API_KEY=sk-your-key-here`
-- `<project_root>/llm.py` — `get_llm()` factory returning `ChatDeepSeek`
-- `<project_root>/streamer/brain.py` — `ChatPromptTemplate | get_llm() | StrOutputParser()` streaming pipeline
+- [ ] **Step 1 — Initialize environment & dependencies**:
+  ```bash
+  uv init <project>
+  cd <project>
+  uv add <packages>
+  ```
+  *(Note OS adaptations here, e.g., Windows PowerShell + skipping already-installed `uv`.)*
+- [ ] **Step 2 — Secrets & Git hygiene**: Create `<project>/.env` (placeholder only; never overwrite existing user `.env`) and ensure `.env` is in `<project>/.gitignore`.
+- [ ] **Step 3 — Create source modules**: Write `<list exact files>` verbatim from `[SI]` frames.
+- [ ] **Step 4 — Verification**: Run offline syntax/import/mocked checks (and live smoke test only if human provided real credentials in H1).
 
-## 6. Ordered Execution Steps
-1. Initialize project & install dependencies:
+## 6. Verification Plan
+1. **Offline syntax, import & mocked pipeline check** *(runs without live API keys)*:
    ```bash
-   uv init <project>
-   cd <project>
-   uv add <packages>
+   uv run python -c "import ...; print('offline checks OK')"
    ```
-   *(Note any Windows PowerShell adaptations here if running on Windows.)*
-2. Write each source file cleanly via `write_file` (exact contents verified from `si_*.png`).
-3. Ensure `.env` is ignored in `.gitignore`.
+2. **Live smoke test** *(runs only after H1 is completed and user confirms)*:
+   ```bash
+   uv run python main.py
+   ```
 
-## 7. Verification Plan
-1. Static import & syntax check (no API key required):
-   ```bash
-   uv run python -c "import llm, streamer.brain; print('imports OK')"
-   ```
-2. Live streaming smoke test (requires real `DEEPSEEK_API_KEY` in `.env` — ask user before running if placeholder is still present):
-   ```bash
-   uv run python -m streamer.brain
-   ```
+## 7. Plan Amendments
+*(Append dated entries if execution reveals drift, dependency updates, or user-requested changes.)*
+- *(None yet)*
+
+## 8. Execution Log
+*(Append concise timestamped entries during Phase 4: step outcomes, HITL pauses, human resolutions, verification results.)*
+- *(Not started — awaiting human prep & plan approval)*
 ```
 
 ## Pre-Pause Quality Checklist
-Before presenting `plan.md` to the user, verify:
-- [ ] Every saved `si_*.png` in `manifest.json` was actually inspected via `read_file`.
-- [ ] Every imported module in the extracted code has a matching install command (`uv add` / `pip install`).
+Before presenting `plan.md` at Phase 3, verify:
+- [ ] Every saved `si_*.png` in `manifest.json` was inspected.
+- [ ] `environment.tools` was checked so already-installed tools are not listed as human prerequisites.
+- [ ] All accounts, logins, portals, API keys, and local services requiring human action are isolated in Section 2 with offline fallbacks where possible.
 - [ ] No real secrets are hardcoded; `.env` is covered by `.gitignore`.
 - [ ] Zero project files outside `tmp/video-skill/` have been modified yet.

@@ -60,9 +60,30 @@ Contiguous identical samples are grouped into a segment `[start_sec .. end_sec]`
 {
   "schema_version": 2,
   "source": "https://www.youtube.com/watch?v=... or local path",
+  "goal": "build",
   "video_file": "tmp/video-skill/video.mp4",
   "subtitle_file": "tmp/video-skill/video.en.vtt",
   "transcript_file": "tmp/video-skill/transcript.txt",
+  "environment": {
+    "os": "Windows",
+    "os_release": "10",
+    "python_version": "3.11.9",
+    "cwd": "d:/project",
+    "has_env_file": false,
+    "has_gitignore": false,
+    "tools": {
+      "uv": true,
+      "python": true,
+      "git": true,
+      "node": true,
+      "npm": true,
+      "bun": true,
+      "docker": false,
+      "ffmpeg": true,
+      "gh": false,
+      "curl": true
+    }
+  },
   "resolution": "1920x1080",
   "fps": 30.0,
   "duration_sec": 191.53,
