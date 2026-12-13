@@ -1,13 +1,13 @@
 {
   "name": "video-skill",
   "displayName": "Video Skill",
-  "version": "0.3.0",
-  "description": "Build, co-build, explain, or audit dual-layer [SI]/[H] Video Skill tutorials with ~98% vision-token reduction, lazy 0-vision [H] timeline previews, deterministic Apple-glass Interactive Video Map & Live Plan Graph, HITL pause/resume hooks, and flash-tiered subagents.",
+  "version": "0.4.0",
+  "description": "Build, co-build, explain, or audit dual-layer [SI]/[H] Video Skill tutorials with ~98% vision-token reduction, Apple-glass Interactive Video Map & Live Plan Graph, HITL hooks, flash-tiered subagents, and a modular self-improving feedback & safe plugin evolution loop.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Analyze this Video Skill in -si mode, show the interactive map & human prep, and build it: <youtube-url>",
     "Show me the interactive Video Map and guide me step-by-step (co-build): <youtube-url>",
-    "Audit my local HyperFrames course render MP4 to verify [SI] frames and timeline chapters"
+    "Run video-skill-feedback on my last run and evolve the plugin from open feedback"
   ],
   "author": {
     "name": "gorde",

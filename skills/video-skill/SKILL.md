@@ -134,3 +134,4 @@ Proceed **only** after explicit user approval:
 2. Update final `- [x]` checkboxes and `## Execution Log` in `tmp/video-skill/plan.md` (auto-syncing final `map.html`).
 3. Report results cleanly. Only if genuinely valuable, offer an opt-in custom interactive concept simulator (`visual.html`) or deeper `-si+h` walkthrough — **always warning upfront about extra token cost**.
 4. Keep `tmp/video-skill/` intact for audit unless the user asks to remove it.
+5. **Opt-in retrospective handoff (1 line)**: Let the user know they can run **`video-skill-feedback`** to record objective run metrics & root-cause takeaways (and **`video-skill-evolve`** afterward to debrief or safely upgrade the plugin).

@@ -91,8 +91,24 @@ def _load_state(cwd: Path) -> dict[str, Any] | None:
 def _save_state(cwd: Path, state: dict[str, Any]) -> None:
     path = _state_path(cwd)
     path.parent.mkdir(parents=True, exist_ok=True)
-    state["updated_at"] = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(timezone.utc).isoformat()
+    state.setdefault("started_at", now)
+    state["updated_at"] = now
     path.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _stamp_trace_meta(state: dict[str, Any], inp: dict[str, Any]) -> bool:
+    """Record Antigravity conversationId & transcriptPath from hook stdin into state.json."""
+    changed = False
+    cid = inp.get("conversationId")
+    tp = inp.get("transcriptPath")
+    if isinstance(cid, str) and cid.strip() and state.get("conversation_id") != cid:
+        state["conversation_id"] = cid
+        changed = True
+    if isinstance(tp, str) and tp.strip() and state.get("transcript_path") != tp:
+        state["transcript_path"] = tp
+        changed = True
+    return changed
 
 
 def _extract_target_path(tool_args: dict[str, Any]) -> Path | None:
@@ -187,6 +203,7 @@ def cmd_pre_invocation(inp: dict[str, Any]) -> None:
             state["status"] = "executing"
             state["approved_at"] = datetime.now(timezone.utc).isoformat()
             state["blocker"] = None
+            _stamp_trace_meta(state, inp)
             _save_state(cwd, state)
             _emit(
                 {
@@ -214,6 +231,7 @@ def cmd_pre_invocation(inp: dict[str, Any]) -> None:
             state["status"] = "executing"
             state["blocker"] = None
             state["resumed_at"] = datetime.now(timezone.utc).isoformat()
+            _stamp_trace_meta(state, inp)
             _save_state(cwd, state)
             _emit(
                 {
@@ -357,12 +375,20 @@ def cmd_post_tool(inp: dict[str, Any]) -> None:
                 # Sibling tmp/video-skill/ -> base workdir is two levels above plan.md
                 base_dir = vs_dir.parent.parent
                 state = _load_state(base_dir)
-                if state and state.get("status") == "extracted":
-                    state["status"] = "awaiting_approval"
-                    state["plan_written_at"] = datetime.now(timezone.utc).isoformat()
-                    _save_state(base_dir, state)
+                if state:
+                    changed = _stamp_trace_meta(state, inp)
+                    if state.get("status") == "extracted":
+                        state["status"] = "awaiting_approval"
+                        state["plan_written_at"] = datetime.now(timezone.utc).isoformat()
+                        changed = True
+                    if changed:
+                        _save_state(base_dir, state)
                 _refresh_map_if_available(vs_dir)
             elif fname == "map_notes.json":
+                base_dir = vs_dir.parent.parent
+                state = _load_state(base_dir)
+                if state and _stamp_trace_meta(state, inp):
+                    _save_state(base_dir, state)
                 _refresh_map_if_available(vs_dir)
 
     # Per Antigravity PostToolUse contract, always output {}
@@ -416,12 +442,17 @@ def cmd_cli_set_status(cwd: Path, new_status: str, blocker: str | None = None) -
     if new_status == "blocked_hitl":
         state["blocker"] = blocker or "Waiting for human action"
         state["paused_at"] = datetime.now(timezone.utc).isoformat()
+        state["hitl_pauses"] = int(state.get("hitl_pauses") or 0) + 1
     elif new_status in ("executing", "approved", "completed"):
         state["blocker"] = None
+        if new_status == "completed":
+            state["completed_at"] = datetime.now(timezone.utc).isoformat()
     _save_state(cwd, state)
     _refresh_map_if_available(cwd / "tmp" / "video-skill")
     extra = f" ({state['blocker']})" if state.get("blocker") else ""
     print(f"Video Skill state updated: {new_status}{extra}")
+    if new_status == "completed":
+        print("Optional next step: run `video-skill-feedback` to capture run metrics & growth points.")
 
 
 def cmd_cli_reset(cwd: Path) -> None:

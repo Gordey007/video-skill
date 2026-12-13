@@ -5,3 +5,7 @@ __pycache__/
 tmp/
 .DS_Store
 Thumbs.db
+
+# Personal run retrospectives & local self-evolution snapshots (never push user traces)
+feedback/
+.backups/
