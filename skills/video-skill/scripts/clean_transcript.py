@@ -200,14 +200,24 @@ def slice_transcript(
     end_sec: float,
     pad_sec: float = 2.0,
 ) -> list[str]:
-    """Return formatted transcript lines overlapping [start_sec - pad, end_sec + pad]."""
+    """Return formatted transcript lines overlapping [start_sec - pad, end_sec + pad].
+
+    When pad_sec <= 1.0 (chapter alignment), match by cue midpoint so YouTube rolling
+    captions from the end of the previous chapter do not bleed into the next title.
+    """
     lo = max(0.0, float(start_sec) - pad_sec)
     hi = float(end_sec) + pad_sec
+    use_midpoint = pad_sec <= 1.0
     matched: list[str] = []
     for cue in cues:
         c_start = float(cue["start_sec"])
         c_end = float(cue["end_sec"])
-        if c_end >= lo and c_start <= hi:
+        if use_midpoint:
+            mid = (c_start + c_end) / 2.0
+            in_window = lo <= mid <= hi
+        else:
+            in_window = c_end >= lo and c_start <= hi
+        if in_window:
             matched.append(f"[{format_timestamp(c_start)}] {cue['text']}")
     return matched
 

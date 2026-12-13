@@ -19,6 +19,7 @@ from typing import Any
 
 STATE_REL = Path("tmp/video-skill/state.json")
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 
 VIDEO_URL_RE = re.compile(
     r"(https?://(?:www\.)?(?:youtube\.com/watch|youtu\.be/|bilibili\.com/video/)\S+|\S+\.(?:mp4|mkv|webm)\b)",
@@ -116,6 +117,40 @@ def _is_in_video_skill_tmp(path: Path) -> bool:
         if parts[i] == "tmp" and parts[i + 1] == "video-skill":
             return True
     return False
+
+
+def _is_in_video_skill_previews(path: Path) -> bool:
+    parts = [p.lower() for p in path.resolve().parts]
+    for i in range(len(parts) - 2):
+        if parts[i] == "tmp" and parts[i + 1] == "video-skill" and parts[i + 2] == "previews":
+            return True
+    return False
+
+
+def _refresh_map_if_available(vs_dir: Path) -> None:
+    """Silently re-render tmp/video-skill/map.html (stdlib-only, ~35ms) when plan/notes/state change."""
+    manifest_path = vs_dir / "manifest.json"
+    if not manifest_path.exists():
+        return
+    script_dir = str(Path(__file__).resolve().parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    try:
+        from render_map import render_video_skill_map  # noqa: E402
+
+        inline_path = vs_dir / "embed_inline.html"
+        render_video_skill_map(
+            manifest_path=manifest_path,
+            out_path=vs_dir / "map.html",
+            plan_path=vs_dir / "plan.md",
+            notes_path=vs_dir / "map_notes.json",
+            state_path=vs_dir / "state.json",
+            lang="",
+            theme="standalone",
+            inline_out_path=inline_path if inline_path.exists() else None,
+        )
+    except Exception:
+        pass
 
 
 def _find_state_for_target(cwd: Path, target: Path | None) -> tuple[Path, dict[str, Any]] | tuple[None, None]:
@@ -236,6 +271,7 @@ def cmd_pre_tool(inp: dict[str, Any]) -> None:
     cwd = _resolve_cwd(inp)
 
     # Guard 1: NEVER allow read_file / view_file on raw video files inside any tmp/video-skill/
+    # Guard 1b: Block accidental reading of lazy [H] previews/ during Phase 2 extraction in -si mode
     if tool_name in ("read_file", "view_file") and target is not None:
         resolved_read = target if target.is_absolute() else (cwd / target)
         if target.suffix.lower() in VIDEO_EXTS and _is_in_video_skill_tmp(resolved_read):
@@ -250,6 +286,20 @@ def cmd_pre_tool(inp: dict[str, Any]) -> None:
                 }
             )
             return
+        if target.suffix.lower() in IMAGE_EXTS and _is_in_video_skill_previews(resolved_read):
+            _, read_state = _find_state_for_target(cwd, resolved_read)
+            if read_state and read_state.get("mode") == "si" and read_state.get("status") == "extracted":
+                _emit(
+                    {
+                        "decision": "deny",
+                        "reason": (
+                            "Video Skill lazy-preview guard (-si mode): tmp/video-skill/previews/ holds lazy [H]/[H+SI] "
+                            "previews (0 vision tokens by default). Do not inspect previews during initial extraction; "
+                            "only open a specific preview if the user explicitly asks to inspect that [H] frame."
+                        ),
+                    }
+                )
+                return
         _emit({"decision": "allow"})
         return
 
@@ -300,14 +350,20 @@ def cmd_post_tool(inp: dict[str, Any]) -> None:
 
     if target is not None and not inp.get("error"):
         resolved_target = (target if target.is_absolute() else (cwd / target)).resolve()
-        if resolved_target.name.lower() == "plan.md" and _is_in_video_skill_tmp(resolved_target):
-            # Sibling tmp/video-skill/ -> base workdir is two levels above plan.md
-            base_dir = resolved_target.parent.parent.parent
-            state = _load_state(base_dir)
-            if state and state.get("status") == "extracted":
-                state["status"] = "awaiting_approval"
-                state["plan_written_at"] = datetime.now(timezone.utc).isoformat()
-                _save_state(base_dir, state)
+        if _is_in_video_skill_tmp(resolved_target):
+            fname = resolved_target.name.lower()
+            vs_dir = resolved_target.parent
+            if fname == "plan.md":
+                # Sibling tmp/video-skill/ -> base workdir is two levels above plan.md
+                base_dir = vs_dir.parent.parent
+                state = _load_state(base_dir)
+                if state and state.get("status") == "extracted":
+                    state["status"] = "awaiting_approval"
+                    state["plan_written_at"] = datetime.now(timezone.utc).isoformat()
+                    _save_state(base_dir, state)
+                _refresh_map_if_available(vs_dir)
+            elif fname == "map_notes.json":
+                _refresh_map_if_available(vs_dir)
 
     # Per Antigravity PostToolUse contract, always output {}
     _emit({})
@@ -363,6 +419,7 @@ def cmd_cli_set_status(cwd: Path, new_status: str, blocker: str | None = None) -
     elif new_status in ("executing", "approved", "completed"):
         state["blocker"] = None
     _save_state(cwd, state)
+    _refresh_map_if_available(cwd / "tmp" / "video-skill")
     extra = f" ({state['blocker']})" if state.get("blocker") else ""
     print(f"Video Skill state updated: {new_status}{extra}")
 

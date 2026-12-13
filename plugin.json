@@ -1,13 +1,13 @@
 {
   "name": "video-skill",
   "displayName": "Video Skill",
-  "version": "0.2.0",
-  "description": "Process, co-build, or explain dual-layer [SI]/[H] Video Skill tutorials (YouTube URLs or local MP4s) with OpenCV keyframe deduplication, primary human-prerequisite analysis, living plan.md + execution log, mid-run HITL pause/resume hooks, and opt-in HTML visualizations.",
+  "version": "0.3.0",
+  "description": "Build, co-build, explain, or audit dual-layer [SI]/[H] Video Skill tutorials with ~98% vision-token reduction, lazy 0-vision [H] timeline previews, deterministic Apple-glass Interactive Video Map & Live Plan Graph, HITL pause/resume hooks, and flash-tiered subagents.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "Run primary analysis and build this Video Skill in -si mode: <youtube-url>",
-    "Help me understand and co-build this Video Skill step-by-step: <youtube-url>",
-    "Audit my local HyperFrames course render MP4 to verify every [SI] keyframe is cleanly parsable"
+    "Analyze this Video Skill in -si mode, show the interactive map & human prep, and build it: <youtube-url>",
+    "Show me the interactive Video Map and guide me step-by-step (co-build): <youtube-url>",
+    "Audit my local HyperFrames course render MP4 to verify [SI] frames and timeline chapters"
   ],
   "author": {
     "name": "gorde",

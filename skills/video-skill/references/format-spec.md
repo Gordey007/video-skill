@@ -54,16 +54,19 @@ Contiguous identical samples are grouped into a segment `[start_sec .. end_sec]`
 - **`[SI]` segments**: Pick the frame with the **highest content mean luminance** (avoiding boundary samples when `len >= 3`), automatically capturing the sharpest post-fade-in frame where cards are at peak contrast (e.g., when all blocks reach `opacity: 1.0`).
 - **`[H]` / `[H+SI]` segments**: Pick the lowest-motion settled frame biased toward ~70% into the beat (after GSAP entrance animations finish, before exit transitions start).
 
-## 4. `manifest.json` Schema (v2)
+## 4. `manifest.json` Schema (v3)
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "source": "https://www.youtube.com/watch?v=... or local path",
   "goal": "build",
+  "ui_lang": "ru",
   "video_file": "tmp/video-skill/video.mp4",
   "subtitle_file": "tmp/video-skill/video.en.vtt",
   "transcript_file": "tmp/video-skill/transcript.txt",
+  "previews_dir": "tmp/video-skill/previews",
+  "map_file": "tmp/video-skill/map.html",
   "environment": {
     "os": "Windows",
     "os_release": "10",
@@ -86,40 +89,54 @@ Contiguous identical samples are grouped into a segment `[start_sec .. end_sec]`
   },
   "resolution": "1920x1080",
   "fps": 30.0,
-  "duration_sec": 191.53,
+  "duration_sec": 240.5,
   "mode": "si",
   "include_hybrid": false,
   "classifier_used": "badge",
   "sample_interval_sec": 1.0,
   "transcript_status": "available",
-  "transcript_cues_count": 31,
+  "transcript_cues_count": 71,
   "stats": {
-    "sampled_frames_total": 192,
+    "sampled_frames_total": 241,
     "skipped_blank_frames": 1,
-    "skipped_human_frames": 135,
-    "skipped_hybrid_frames": 0,
-    "skipped_duplicate_frames": 52,
+    "skipped_human_frames": 140,
+    "skipped_hybrid_frames": 34,
+    "skipped_duplicate_frames": 62,
     "saved_si_frames": 4,
     "saved_h_frames": 0,
     "saved_hsi_frames": 0,
     "saved_total_frames": 4,
-    "token_reduction_percent": 97.9
+    "timeline_segments_total": 9,
+    "lazy_preview_files": 7,
+    "token_reduction_percent": 98.3
   },
   "frames": [
     {
-      "file": "tmp/video-skill/frames/si_0065s.png",
-      "filename": "si_0065s.png",
+      "file": "tmp/video-skill/frames/si_0095s.png",
+      "filename": "si_0095s.png",
       "type": "si",
-      "timestamp_sec": 65,
-      "start_sec": 56,
-      "end_sec": 68,
-      "segment_samples": 13,
-      "brightness": 12.5,
-      "dark_ratio": 0.976,
-      "purple_badge_ratio": 0.0462,
-      "transcript_excerpt": [
-        "[00:00:56] Open Bash and install uv..."
-      ]
+      "timestamp_sec": 95,
+      "start_sec": 85,
+      "end_sec": 98,
+      "segment_samples": 14,
+      "brightness": 10.63,
+      "dark_ratio": 0.977,
+      "purple_badge_ratio": 0.0329,
+      "transcript_excerpt": ["[00:01:25] Open Bash and install uv..."]
+    }
+  ],
+  "timeline": [
+    {
+      "id": "seg-05",
+      "type": "h",
+      "start_sec": 98,
+      "end_sec": 146,
+      "vision_inspected": false,
+      "frame": null,
+      "previews": ["tmp/video-skill/previews/h_0115s.jpg", "tmp/video-skill/previews/h_0136s.jpg"],
+      "auto_title": "Building AI apps from scratch means writing messy glue code...",
+      "auto_summary": "...",
+      "transcript_excerpt": ["[00:01:40] Building AI apps from scratch..."]
     }
   ]
 }

@@ -1,14 +1,13 @@
 ---
 name: video-skill
 description: >-
-  Process, co-build, or explain dual-layer [SI]/[H] Video Skill tutorials
-  (YouTube/video URLs or local MP4/MKV/WebM renders). Extracts deduplicated
-  keyframes and local environment preflight into tmp/video-skill/, runs primary
-  analysis to surface human prerequisites (accounts, logins, API keys, local
-  services), maintains a living checkboxed tmp/video-skill/plan.md with an
-  execution log and mid-run HITL pause/resume loop, adapts explanations to the
-  user's profile when available, and offers opt-in deep walkthroughs or
-  interactive HTML visualizations with upfront token-cost warnings.
+  Process, co-build, explain, or audit dual-layer [SI]/[H] Video Skill tutorials
+  (YouTube/video URLs or local MP4/MKV/WebM renders). Extracts deduplicated [SI]
+  keyframes, full chronological [SI]/[H]/[H+SI] chapter timeline with lazy 0-vision
+  [H] previews, and environment preflight; renders a deterministic Apple-glass
+  interactive Video Map & Live Plan Graph (map.html + Antigravity inline embed);
+  surfaces human prerequisites, runs logged execution with mid-run HITL pause/resume,
+  and delegates heavy extraction, [H] tutoring, and verification to subagents.
 ---
 
 # Video Skill Processor
@@ -25,22 +24,32 @@ Video Skills separate one video into two visual tracks:
 Parse the user's prompt for `<source>` (YouTube/Bilibili URL or local `.mp4`/`.mkv`/`.webm` path), **frame extraction mode**, and **collaboration goal**:
 
 ### Frame Extraction Modes
-- **`-si`** *(default — Token-Saving)*: Extract only unique `[SI]` code/command keyframes (`si_XXXXs.png`).
-- **`-si+h`** *(Full Analysis)*: Extract `[SI]`, `[H]`, and `[H+SI]` frames to capture theory alongside code.
-- **`--include-hybrid`**: Optional modifier for `-si` that also retains `[H+SI]` frames.
+- **`-si`** *(default — Token-Saving)*: Vision-inspect only unique `[SI]` code keyframes (`frames/si_*.png`). `[H]` and `[H+SI]` chapters are still indexed in `timeline[]` via free transcripts + lazy `previews/*.jpg` (**0 extra vision tokens** unless the user explicitly asks to inspect 1 specific `[H]` frame!).
+- **`-si+h`** *(Full Vision Analysis)*: Vision-inspect `[SI]`, `[H]`, and `[H+SI]` frames to capture visual diagrams alongside code.
+- **`--include-hybrid`**: Optional modifier for `-si` that also Vision-inspects `[H+SI]` frames.
 - **`--audit-only`**: Author QA check on a render without creating a build approval gate or writing project files.
 
 ### Collaboration Goals (`--goal`)
-- **`build`** *(default when asked to build/run/implement)*: Primary analysis → Human prep + Living plan → Approval gate → Logged execution with mid-run HITL pause/resume → Verification.
-- **`guide`** *(co-build / "помоги разобраться" / "давай вместе")*: Same extraction & human prep, then walk step-by-step with the user, explaining each module at their level and letting them steer or edit along the way.
-- **`explain`** *(learn/review without writing project code)*: Run with `--goal explain` (often `-si+h` if user asked for full theory; otherwise start with `-si` and offer `-si+h` with a token-cost note) and deliver a tailored walkthrough.
+- **`build`** *(default when asked to build/run/implement)*: Extract + preflight → Primary analysis, Human Prep, Living Plan & Interactive Map → Approval gate → Logged execution with mid-run HITL pause/resume → Verification.
+- **`guide`** *(co-build / "помоги разобраться" / "давай вместе")*: Same extraction, prep & map, then walk milestone-by-milestone explaining each piece at the user's level.
+- **`explain`** *(learn/review without modifying project files)*: Run with `--goal explain` (no write lock), deliver the interactive Video Map + tailored walkthrough, and let the user pick any `[H]` chapter to discuss by text (0 vision) or lazily inspect 1 frame.
 
 If no URL or local video path is provided, ask for one before running anything.
 
-## Adaptive Personalization & Token-Cost Opt-In
+## Subagent Cost & Context Isolation (When Supported)
 
-1. **Adapt to the user naturally**: If user preferences, skill level, OS, preferred stack, or memory are already available in conversation context or workspace rules, match your explanation depth, tone, and prerequisite granularity to them (beginner: click-by-click setup & *why* each piece matters; senior: terse checklist & architectural trade-offs). Never fabricate memory or stall with an intake questionnaire.
-2. **Never spend extra tokens silently**: Do **not** auto-extract `[H]` frames in `-si` mode and do **not** auto-generate interactive HTML visualizations unprompted. Only when genuinely helpful (complex pipelines, multi-service architecture, or user confusion), **offer it explicitly with a token-cost heads-up** (e.g., *"I can also analyze the `[H]` slides (`-si+h`) or build a self-contained HTML interactive walkthrough — this uses extra tokens, so let me know if you want it"*). Consult [teaching-and-visuals.md](./references/teaching-and-visuals.md) only when teaching, co-building, or generating an opted-in visual.
+Use the plugin's specialized subagents to keep heavy vision tokens, long discussions, and noisy test logs out of the main conversation:
+- **`video-skill-extractor`** (`model: inherit` for exact code OCR): Delegate Phases 1–2 whenever `saved_total_frames >= 6` or in `-si+h` mode.
+- **`video-skill-tutor`** (`model: flash`, 5–10× cheaper, clean context): Delegate `[H]` chapter discussions, conceptual Q&A, localized `map_notes.json` drafting, or lazy 1-frame `previews/h_*.jpg` inspection.
+- **`video-skill-auditor`** (`model: flash`): Delegate Phase 5 offline verification (`py_compile`, imports, mocked tests, `.env`/`.gitignore` hygiene) for multi-file projects.
+
+## Adaptive Personalization & Token-Cost Transparency
+
+1. **Adapt to the user naturally**: Match the user's language (`--ui-lang ru|en|zh`) and use any already-available user memory/profile/workspace rules to calibrate explanation depth and Human Prep detail (beginner: click-by-click & *why*; senior: terse checklist & trade-offs). Never fabricate memory or stall with questionnaires.
+2. **Transparent visual costs**:
+   - **Standalone Interactive Map (`tmp/video-skill/map.html`)**: Rendered deterministically by `render_map.py` (**~0 LLM tokens**) — always generated and auto-refreshed on disk.
+   - **Antigravity Inline Map (`<agent-embed>`)**: Compact 2-tab Apple-glass widget (**Video Map** + **Live Plan Graph**, ~900–1,300 output tokens) — shown at Phase 3 & `explain` when `timeline` has `>= 3` chapters (skip inline on `--audit-only` or 1–2 segment clips).
+   - **Custom Concept Simulator (`tmp/video-skill/visual.html`)** or **Full `-si+h` re-scan**: **Strict opt-in** — always warn upfront that it spends extra tokens and generate only if the user says yes (see [teaching-and-visuals.md](./references/teaching-and-visuals.md)).
 
 ## Workspace Layout
 
@@ -48,11 +57,14 @@ If no URL or local video path is provided, ask for one before running anything.
 tmp/video-skill/
 ├── video.<ext>          # Downloaded video stream (URL mode only; NEVER read directly!)
 ├── transcript.txt       # Cleaned timestamped transcript
-├── manifest.json        # Frame index, env preflight snapshot, per-frame transcript excerpts
+├── manifest.json        # Schema v3: frames[], full timeline[], environment preflight, stats
 ├── state.json           # Lifecycle state (extracted -> awaiting_approval -> executing <-> blocked_hitl -> completed)
-├── frames/              # Deduplicated settled keyframes only
+├── frames/              # Vision keyframes (si_*.png; plus h_*.png only in -si+h)
+├── previews/            # Lazy [H]/[H+SI] JPEGs (0 vision tokens; NEVER auto-read in -si!)
+├── map_notes.json       # Tiny localized titles/summaries/tags for timeline[]
+├── map.html             # Auto-generated Apple-glass Video Map + Live Plan Graph (0 LLM tokens)
 ├── plan.md              # Living plan: human prep, checkboxes, amendments, and execution log
-└── visual.html          # Optional standalone interactive visual (ONLY when user opts in)
+└── visual.html          # Optional bespoke concept visual (ONLY when user opts in)
 ```
 
 ## Bundled Scripts & References
@@ -60,8 +72,10 @@ tmp/video-skill/
 Resolve relative paths from this `SKILL.md` directory (`<SKILL_DIR>`):
 
 - Extractor script: [process_video_skill.py](./scripts/process_video_skill.py)
+- Deterministic map renderer: [render_map.py](./scripts/render_map.py)
 - Transcript cleaner: [clean_transcript.py](./scripts/clean_transcript.py)
 - Hook/state helper: [hooks_guard.py](./scripts/hooks_guard.py)
+- Interactive map & Live Plan Graph spec: [interactive-map.md](./references/interactive-map.md)
 - Visual & classifier spec: [format-spec.md](./references/format-spec.md)
 - Living plan template: [plan-template.md](./references/plan-template.md)
 - Human prep, HITL & amendments playbook: [hitl-protocol.md](./references/hitl-protocol.md)
@@ -71,65 +85,52 @@ Resolve relative paths from this `SKILL.md` directory (`<SKILL_DIR>`):
 
 ## Workflow
 
-### Phase 1: Extract & Environment Preflight
+### Phase 1: Extract, Preflight & Baseline Map
 
-Never rewrite or copy the extraction script into the workspace. Run [process_video_skill.py](./scripts/process_video_skill.py) directly using `uv` (preferred — auto-provisions PEP 723 dependencies) or `python`:
+Never rewrite or copy the extraction script into the workspace. Run [process_video_skill.py](./scripts/process_video_skill.py) directly (`--ui-lang` matched to the user's language):
 
 ```bash
-uv run --script "<SKILL_DIR>/scripts/process_video_skill.py" "<SOURCE>" --mode <si|si+h> --goal <build|guide|explain|audit>
+uv run --script "<SKILL_DIR>/scripts/process_video_skill.py" "<SOURCE>" --mode <si|si+h> --goal <build|guide|explain|audit> --ui-lang <ru|en|zh>
 ```
 
-Useful flags: `--subs "<path>"`, `--reuse-video`, `--audit-only`, `--classifier brightness --dark-threshold 90`.
-The script prints the detected local environment (`Env: OS | detected: ... | missing: ...`), `Manifest` path, and every saved PNG path in stdout. If extraction fails or returns 0 `[SI]` frames, read [troubleshooting.md](./references/troubleshooting.md).
+The script automatically probes local tools (`environment`), builds the full chronological `timeline[]` + lazy `previews/*.jpg`, writes `tmp/video-skill/map.html` (0 LLM tokens), and prints `Env`, `Manifest`, `Interactive Map`, and exact `frames/` paths in stdout. If extraction fails or returns 0 `[SI]` frames, read [troubleshooting.md](./references/troubleshooting.md).
 
-### Phase 2: Primary Analysis, Human Prep & Living Plan
+### Phase 2: Primary Analysis, Localized Map Notes & Living Plan
 
-1. **Large-video rule (`saved_total_frames >= 8`)**: If a `video-skill-extractor` subagent is available, delegate frame inspection & initial `plan.md` drafting to it.
-2. Otherwise, inspect `tmp/video-skill/manifest.json` **and all saved PNG paths printed in stdout in parallel in one turn** using your file/image read tool.
-   - **Never** read or pass `tmp/video-skill/video.*` to a multimodal/file-read tool.
-   - **Do NOT read `tmp/video-skill/transcript.txt`** in `-si` mode unless a frame's `transcript_excerpt` in `manifest.json` is empty or ambiguous.
-   - **Do NOT read `state.json` or `hooks_guard.py`** — lifecycle state is managed automatically when hooks are enabled.
+1. If `saved_total_frames >= 6` (or `-si+h`), delegate to `video-skill-extractor` when available.
+2. Otherwise, inspect `tmp/video-skill/manifest.json` **and all `frames/*.png` paths printed in stdout in parallel in one turn**.
+   - **Never** read `tmp/video-skill/video.*`, **never** auto-read `tmp/video-skill/previews/*` in `-si` mode, and **never** read `state.json` or `hooks_guard.py`.
+   - **Do NOT read `transcript.txt`** in `-si` mode unless a timeline segment's `transcript_excerpt` is empty.
    - **Conflict rule**: Whenever visual code/identifiers on a `[SI]` frame disagree with speech-to-text transcripts, **trust the `[SI]` frame**.
-3. **Separate Human Prerequisites from Agent Work** (consult [hitl-protocol.md](./references/hitl-protocol.md) if external accounts, OAuth, API keys, paid services, or GUI installs appear):
-   - Cross-check required tools against `manifest.json -> environment.tools` so you never ask the human to install tools already present.
-   - Clearly list everything the **human** must prepare (signups, logins, dashboard product/app creation, API keys/tokens, starting local GUI services/hardware) along with an **offline/placeholder fallback** whenever live credentials aren't needed to build and verify offline.
-4. For `--goal explain` or `--audit-only`, stop after analysis and present the tailored explanation/QA report (offering optional `-si+h` or HTML visual with a token-cost warning if genuinely helpful).
-5. For `build` or `guide`, read [plan-template.md](./references/plan-template.md) and write the living `tmp/video-skill/plan.md` containing: Audit Summary & Env Preflight, Human Prerequisites table, Keyframe Map, Architecture, Checkboxed Living Execution Plan (`- [ ]`), Verification Plan, and empty `Plan Amendments` + `Execution Log` sections.
+3. **Separate Human Prerequisites from Agent Work** (read [hitl-protocol.md](./references/hitl-protocol.md) when accounts, OAuth, API keys, portals, or GUI installs appear), cross-checking `manifest.json -> environment.tools` so already-installed tools are skipped.
+4. Write `tmp/video-skill/map_notes.json` (tiny localized titles/summaries/tags for all `timeline[]` segments — using only `transcript_excerpt` for `[H]` chapters; see [interactive-map.md](./references/interactive-map.md)).
+5. For `--goal explain` or `--audit-only`, skip `plan.md` and jump to delivering the localized report (+ interactive map for `explain`).
+6. For `build` or `guide`, read [plan-template.md](./references/plan-template.md) and write the living `tmp/video-skill/plan.md`. Writing `plan.md` / `map_notes.json` auto-refreshes `tmp/video-skill/map.html` via hooks (if hooks are not active, run `render_map.py --lang <lang>`).
 
-### Phase 3: Mandatory Prep & Approval Gate
+### Phase 3: Interactive Map, Prep & Approval Gate
 
 **STOP immediately after writing `tmp/video-skill/plan.md`.**
 Do not run `uv init`, `uv add`, `pip install`, or create/edit project files outside `tmp/video-skill/` until the user approves.
 
-Present a concise summary tailored to the user:
-1. Audit stats from `manifest.json` + links to `tmp/video-skill/frames/` and `tmp/video-skill/plan.md`.
-2. **Human Prep Checklist** (only if human actions are required — e.g., creating an API key, logging in, or confirming *"proceed offline with placeholders for now"*).
-3. *(Only if appropriate)* A one-line opt-in offer for deeper explanation (`-si+h`) or an interactive HTML walkthrough, explicitly noting that it uses additional tokens.
-4. Ask clearly whether the user wants to complete the prep & approve the plan, start in offline/placeholder mode, switch to guided co-build, or request changes first.
+1. Link the free standalone map `tmp/video-skill/map.html`. If the host supports Antigravity `<agent-embed>` and `timeline` has `>= 3` segments, generate `--inline-out tmp/video-skill/embed_inline.html` via `render_map.py`, register it in the artifact directory via `write_file` (`UserFacing: true, RequestFeedback: false`), and embed it inline (see [interactive-map.md](./references/interactive-map.md)).
+2. Present a concise summary tailored to the user: audit stats, links to `frames/` & `plan.md`, and the **Human Prep Checklist** (with offline/placeholder fallback).
+3. Ask whether to complete prep & approve, proceed in offline/placeholder mode, switch to `guide` (co-build), or discuss any `[H]` chapter from the map first.
 
 ### Phase 4: Logged Execution, Mid-Run HITL & Plan Amendments
 
-Proceed **only** after explicit user approval (keep tool turns minimal and batched):
+Proceed **only** after explicit user approval:
 
-1. **Verify completed human prerequisites** (if the user said they prepared them — e.g. check tool presence or `.env` key existence without printing secret values).
-2. **Execute step-by-step and keep `plan.md` alive**:
-   - Run setup/dependency commands (`uv init` / `uv add`, skipping installs for tools already detected in `environment.tools`).
-   - Write source files and `.env` (placeholder only unless user already placed a real key — never overwrite an existing user `.env`!) in parallel batches, ensuring `.env` is in `.gitignore`.
-   - After each milestone (or before pausing/finishing), check off `- [x]` steps and append concise rows to `## Execution Log` in `tmp/video-skill/plan.md`.
-   - In `guide` (co-build) mode, pause between logical milestones to explain what was built and confirm the user is ready for the next step.
-3. **Mid-Run HITL Loop** (when an unexpected human action or blocker appears during execution — see [hitl-protocol.md](./references/hitl-protocol.md)):
-   - Mark the blocked step `- [!]` and log the exact error/blocker in `tmp/video-skill/plan.md`.
-   - Set hook state to paused: `python "<SKILL_DIR>/scripts/hooks_guard.py" pause "<WORKDIR>" "<short reason>"`.
-   - Send a crisp, numbered **Human Action Request** in chat (*what failed*, *exact steps for the human*, *what happens once they reply*) and **stop**.
-   - When the human replies, verify the fix, log resolution in `Execution Log`, amend `## Living Execution Plan` + `## Plan Amendments` if the approach changed (asking confirmation for material scope/dependency changes), and continue.
+1. Verify any completed human prerequisites (never print raw secret values or overwrite an existing user `.env`).
+2. Execute step-by-step (batched writes, OS adaptations, skipping already-detected tools). Update `- [x]` checkboxes and `## Execution Log` in `tmp/video-skill/plan.md` — hooks automatically keep the **Live Plan Graph** in `map.html` synced.
+3. If the user clicks/pastes a `[H]` discussion prompt mid-run, delegate to `video-skill-tutor` (`flash`): discuss by transcript first (0 vision), and inspect a single `previews/h_*.jpg` only when explicitly requested.
+4. **Mid-Run HITL Blocker** (see [hitl-protocol.md](./references/hitl-protocol.md)): mark `- [!]`, log error in `plan.md`, run `python "<SKILL_DIR>/scripts/hooks_guard.py" pause "<WORKDIR>" "<reason>"`, send a numbered Human Action Request, and stop. On reply, verify, log resolution, amend `plan.md` if needed, and resume.
 
-### Phase 5: Verify, Close State & Optional Learning Offer
+### Phase 5: Verify, Close State & Optional Deep-Dive Offer
 
-1. Run offline verification checks (syntax, imports, mocked pipeline test) **chained with closing lifecycle state** in one command:
+1. Run offline verification checks (delegate to `video-skill-auditor` on `flash` for larger multi-file projects) **chained with closing lifecycle state**:
    ```bash
    <verification-command> && python "<SKILL_DIR>/scripts/hooks_guard.py" complete "<WORKDIR>"
    ```
-   (Run live API smoke tests only if real credentials are present and the user wants a live call.)
-2. Update final `- [x]` checkboxes and verification outcome in `tmp/video-skill/plan.md`.
-3. Deliver a concise completion report. Only if the project has non-trivial architecture or the user might want to study it further, add a brief opt-in offer (e.g., code walkthrough, `-si+h` theory breakdown, or interactive `tmp/video-skill/visual.html`) **explicitly warning that it spends extra tokens**.
+2. Update final `- [x]` checkboxes and `## Execution Log` in `tmp/video-skill/plan.md` (auto-syncing final `map.html`).
+3. Report results cleanly. Only if genuinely valuable, offer an opt-in custom interactive concept simulator (`visual.html`) or deeper `-si+h` walkthrough — **always warning upfront about extra token cost**.
 4. Keep `tmp/video-skill/` intact for audit unless the user asks to remove it.

@@ -16,7 +16,9 @@ Works on both remote URLs (YouTube, Bilibili, etc. via yt-dlp) and local video f
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import platform
 import re
 import shutil
@@ -32,6 +34,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from clean_transcript import (  # noqa: E402
+    format_timestamp,
     load_transcript,
     pick_best_subtitle,
     render_transcript_text,
@@ -114,12 +117,24 @@ def probe_environment(workdir: Path) -> dict[str, Any]:
     }
 
 
+def _resolve_cache_dir(explicit: Path | None) -> Path | None:
+    if explicit:
+        return explicit.expanduser().resolve()
+    for env_key in ("VIDEO_SKILL_CACHE_DIR", "PLUGIN_DATA"):
+        val = os.environ.get(env_key)
+        if val and val.strip():
+            base = Path(val).expanduser().resolve()
+            return base / "media-cache" if env_key == "PLUGIN_DATA" else base
+    return None
+
+
 def download_remote_media(
     url: str,
     out_dir: Path,
     langs: list[str],
     max_height: int,
     skip_download_if_cached: bool,
+    cache_dir: Path | None = None,
 ) -> tuple[Path, Path | None]:
     out_dir.mkdir(parents=True, exist_ok=True)
     cached_videos = (
@@ -131,6 +146,28 @@ def download_remote_media(
 
     if skip_download_if_cached and cached_videos:
         return cached_videos[0], pick_best_subtitle(cached_subs, langs)
+
+    # Check persistent cross-workspace URL cache (e.g. $PLUGIN_DATA/media-cache)
+    cache_slot: Path | None = None
+    if cache_dir is not None:
+        url_key = hashlib.sha256(url.strip().encode("utf-8")).hexdigest()[:16]
+        cache_slot = cache_dir / url_key
+        slot_videos = (
+            list(cache_slot.glob("video.mp4"))
+            + list(cache_slot.glob("video.mkv"))
+            + list(cache_slot.glob("video.webm"))
+        )
+        if slot_videos:
+            for old in cached_videos + cached_subs:
+                old.unlink(missing_ok=True)
+            copied_video = out_dir / slot_videos[0].name
+            shutil.copy2(slot_videos[0], copied_video)
+            copied_subs: list[Path] = []
+            for sub in list(cache_slot.glob("video*.vtt")) + list(cache_slot.glob("video*.srt")) + list(cache_slot.glob("video*.json3")):
+                dst_sub = out_dir / sub.name
+                shutil.copy2(sub, dst_sub)
+                copied_subs.append(dst_sub)
+            return copied_video, pick_best_subtitle(copied_subs, langs)
 
     # Clear stale downloads before fetching fresh media
     for old in cached_videos + cached_subs:
@@ -193,6 +230,17 @@ def download_remote_media(
         + list(out_dir.glob("video*.srt"))
         + list(out_dir.glob("video*.json3"))
     )
+
+    # Populate persistent cache slot on fresh download
+    if cache_slot is not None:
+        try:
+            cache_slot.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(video_files[0], cache_slot / video_files[0].name)
+            for sf in sub_files:
+                shutil.copy2(sf, cache_slot / sf.name)
+        except OSError:
+            pass
+
     return video_files[0], pick_best_subtitle(sub_files, langs)
 
 
@@ -380,6 +428,170 @@ def _pick_best_frame_in_segment(cv2: Any, np: Any, seg: list[SampledMeta]) -> Sa
     return best
 
 
+def _auto_title_and_summary(ftype: str, start_sec: int, end_sec: int, excerpt: list[str]) -> tuple[str, str]:
+    """Derive a clean fallback title & summary from transcript lines (zero LLM tokens)."""
+    stripped = [re.sub(r"^\[\d{2}:\d{2}:\d{2}\]\s*", "", line).strip() for line in excerpt]
+    joined = re.sub(r"\s+", " ", " ".join(s for s in stripped if s)).strip()
+    label = f"[{ftype.upper()}] {format_timestamp(start_sec)[3:]}–{format_timestamp(end_sec)[3:]}"
+    if not joined:
+        return label, ""
+    # First sentence or crisp snippet for title; up to ~220 chars for summary
+    first_sent = re.split(r"(?<=[.!?])\s+", joined, maxsplit=1)[0].strip()
+    title = first_sent[:68].rstrip(" ,;:-") + ("…" if len(first_sent) > 68 else "")
+    summary = joined[:240].rstrip(" ,;:-") + ("…" if len(joined) > 240 else "")
+    return (title or label), summary
+
+
+def _split_long_human_run(cv2: Any, np: Any, run: list[SampledMeta], max_chapter_sec: int = 75) -> list[list[SampledMeta]]:
+    """Keep [H]/[H+SI] stretches as clean chapter blocks; only split very long runs at major scene cuts."""
+    if not run:
+        return []
+    span = run[-1].timestamp_sec - run[0].timestamp_sec
+    if span <= max_chapter_sec or len(run) < 12:
+        return [run]
+
+    # Find sharpest visual cut inside middle 50% of the stretch
+    lo = max(3, len(run) // 4)
+    hi = min(len(run) - 3, (len(run) * 3) // 4)
+    best_split = len(run) // 2
+    best_jump = -1.0
+    for idx in range(lo, hi):
+        jump = float(np.mean(cv2.absdiff(run[idx].content_thumb, run[idx - 1].content_thumb)))
+        if jump > best_jump:
+            best_jump = jump
+            best_split = idx
+    return _split_long_human_run(cv2, np, run[:best_split], max_chapter_sec) + _split_long_human_run(
+        cv2, np, run[best_split:], max_chapter_sec
+    )
+
+
+def _save_preview_jpeg(cv2: Any, frame: Any, filepath: Path, max_width: int = 960, quality: int = 82) -> None:
+    h, w = frame.shape[:2]
+    if w > max_width:
+        new_h = max(1, int(round(h * (max_width / w))))
+        frame = cv2.resize(frame, (max_width, new_h), interpolation=cv2.INTER_AREA)
+    cv2.imwrite(str(filepath), frame, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+
+
+def _build_full_timeline(
+    cv2: Any,
+    np: Any,
+    cap: Any,
+    samples: list[SampledMeta],
+    saved_frames: list[dict[str, Any]],
+    out_dir: Path,
+    cues: list[dict[str, Any]],
+    save_previews: bool,
+) -> list[dict[str, Any]]:
+    """Build a complete chronological [SI]/[H]/[H+SI] chapter timeline with lazy [H] previews."""
+    previews_dir = out_dir / "previews"
+    if save_previews:
+        previews_dir.mkdir(parents=True, exist_ok=True)
+        for old in previews_dir.glob("*.jpg"):
+            old.unlink(missing_ok=True)
+
+    # Index already-saved Vision frames by type & interval
+    si_entries = [f for f in saved_frames if f["type"] == "si"]
+    timeline_raw: list[dict[str, Any]] = []
+
+    # Add every saved [SI] frame as an exact timeline entry
+    for fr in si_entries:
+        title, summary = _auto_title_and_summary("si", fr["start_sec"], fr["end_sec"], fr["transcript_excerpt"])
+        timeline_raw.append(
+            {
+                "type": "si",
+                "start_sec": fr["start_sec"],
+                "end_sec": fr["end_sec"],
+                "vision_inspected": True,
+                "frame": fr["file"],
+                "previews": [fr["file"]],
+                "auto_title": title,
+                "auto_summary": summary,
+                "transcript_excerpt": fr["transcript_excerpt"],
+            }
+        )
+
+    # Group contiguous non-SI runs ([H] and [H+SI]) into clean macro chapters
+    non_si_runs: list[list[SampledMeta]] = []
+    for s in samples:
+        if s.frame_type in ("blank", "si"):
+            continue
+        if (
+            non_si_runs
+            and non_si_runs[-1][-1].frame_type == s.frame_type
+            and (s.timestamp_sec - non_si_runs[-1][-1].timestamp_sec) <= 4
+        ):
+            non_si_runs[-1].append(s)
+        else:
+            non_si_runs.append([s])
+
+    saved_non_si_by_window = [f for f in saved_frames if f["type"] in ("h", "h+si")]
+
+    for run in non_si_runs:
+        if len(run) < 2 and (run[-1].timestamp_sec - run[0].timestamp_sec) < 1:
+            continue
+        for chapter in _split_long_human_run(cv2, np, run):
+            ftype = chapter[0].frame_type
+            start_sec = chapter[0].timestamp_sec
+            end_sec = chapter[-1].timestamp_sec
+            span = end_sec - start_sec
+            excerpt = slice_transcript(cues, start_sec, end_sec, pad_sec=0.5)
+            title, summary = _auto_title_and_summary(ftype, start_sec, end_sec, excerpt)
+
+            # Check whether this chapter's frames were already extracted for Vision (-si+h / --include-hybrid)
+            matched_vision = [
+                f["file"]
+                for f in saved_non_si_by_window
+                if f["type"] == ftype and f["timestamp_sec"] >= start_sec and f["timestamp_sec"] <= end_sec
+            ]
+
+            preview_paths: list[str] = []
+            if matched_vision:
+                preview_paths = matched_vision[:2]
+            elif save_previews:
+                # Save 1 lightweight JPEG preview (or 2 for long chapters >= 35s) for lazy on-demand inspection
+                picks = (
+                    [
+                        _pick_best_frame_in_segment(cv2, np, chapter[: len(chapter) // 2]),
+                        _pick_best_frame_in_segment(cv2, np, chapter[len(chapter) // 2 :]),
+                    ]
+                    if span >= 35 and len(chapter) >= 6
+                    else [_pick_best_frame_in_segment(cv2, np, chapter)]
+                )
+                prefix = "hsi" if ftype == "h+si" else "h"
+                seen_ts: set[int] = set()
+                for pick in picks:
+                    if pick.timestamp_sec in seen_ts:
+                        continue
+                    seen_ts.add(pick.timestamp_sec)
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, pick.frame_idx)
+                    ok, frame = cap.read()
+                    if not ok:
+                        continue
+                    pfile = previews_dir / f"{prefix}_{pick.timestamp_sec:04d}s.jpg"
+                    _save_preview_jpeg(cv2, frame, pfile)
+                    preview_paths.append(pfile.as_posix())
+
+            timeline_raw.append(
+                {
+                    "type": ftype,
+                    "start_sec": start_sec,
+                    "end_sec": end_sec,
+                    "vision_inspected": bool(matched_vision),
+                    "frame": matched_vision[0] if matched_vision else None,
+                    "previews": preview_paths,
+                    "auto_title": title,
+                    "auto_summary": summary,
+                    "transcript_excerpt": excerpt,
+                }
+            )
+
+    timeline_raw.sort(key=lambda item: (item["start_sec"], item["end_sec"]))
+    for idx, item in enumerate(timeline_raw, start=1):
+        item["id"] = f"seg-{idx:02d}"
+    return timeline_raw
+
+
 def extract_keyframes(
     video_path: Path,
     out_dir: Path,
@@ -391,6 +603,7 @@ def extract_keyframes(
     si_iou_diff: float,
     h_diff: float,
     cues: list[dict[str, Any]],
+    save_previews: bool = True,
 ) -> dict[str, Any]:
     cv2, np = _require_cv_deps()
     frames_dir = out_dir / "frames"
@@ -509,6 +722,18 @@ def extract_keyframes(
             }
         )
 
+    # Pass 2b: build complete chronological timeline[] + lazy [H]/[H+SI] previews (0 extra vision tokens!)
+    timeline = _build_full_timeline(
+        cv2=cv2,
+        np=np,
+        cap=cap,
+        samples=samples,
+        saved_frames=saved_frames,
+        out_dir=out_dir,
+        cues=cues,
+        save_previews=save_previews,
+    )
+
     cap.release()
 
     sampled_total = len(samples)
@@ -516,12 +741,13 @@ def extract_keyframes(
     saved_h = sum(1 for f in saved_frames if f["type"] == "h")
     saved_hsi = sum(1 for f in saved_frames if f["type"] == "h+si")
     saved_total = len(saved_frames)
+    saved_previews = sum(len(item["previews"]) for item in timeline if not item["vision_inspected"])
     reduction_pct = (
         round((1.0 - (saved_total / sampled_total)) * 100.0, 1) if sampled_total > 0 else 0.0
     )
 
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "video_file": video_path.as_posix(),
         "resolution": f"{width}x{height}",
         "fps": round(fps, 2),
@@ -532,6 +758,7 @@ def extract_keyframes(
         "sample_interval_sec": interval_sec,
         "transcript_status": "available" if cues else "missing",
         "transcript_cues_count": len(cues),
+        "previews_dir": (out_dir / "previews").as_posix() if save_previews else None,
         "stats": {
             "sampled_frames_total": sampled_total,
             "skipped_blank_frames": skipped_blank,
@@ -542,9 +769,12 @@ def extract_keyframes(
             "saved_h_frames": saved_h,
             "saved_hsi_frames": saved_hsi,
             "saved_total_frames": saved_total,
+            "timeline_segments_total": len(timeline),
+            "lazy_preview_files": saved_previews,
             "token_reduction_percent": reduction_pct,
         },
         "frames": saved_frames,
+        "timeline": timeline,
     }
 
 
@@ -645,6 +875,27 @@ def main() -> None:
         help="Session intent: build (default), guide (co-build), explain (no project writes), audit (QA only)",
     )
     parser.add_argument(
+        "--ui-lang",
+        default="en",
+        help="UI language for auto-generated interactive map.html (en, ru, zh; default: en)",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Optional persistent media cache dir (defaults to $VIDEO_SKILL_CACHE_DIR or $PLUGIN_DATA/media-cache)",
+    )
+    parser.add_argument(
+        "--no-previews",
+        action="store_true",
+        help="Skip saving lazy JPEG previews for skipped [H]/[H+SI] chapters",
+    )
+    parser.add_argument(
+        "--no-map",
+        action="store_true",
+        help="Skip auto-generating tmp/video-skill/map.html after extraction",
+    )
+    parser.add_argument(
         "--reuse-video",
         action="store_true",
         help="Reuse already-downloaded video/subs in --out-dir if present",
@@ -660,10 +911,11 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     langs = [x.strip() for x in args.langs.split(",") if x.strip()]
     env_info = probe_environment(Path.cwd())
+    cache_dir = _resolve_cache_dir(args.cache_dir)
 
     if URL_RE.match(args.source):
         video_path, sub_path = download_remote_media(
-            args.source, out_dir, langs, args.max_height, args.reuse_video
+            args.source, out_dir, langs, args.max_height, args.reuse_video, cache_dir=cache_dir
         )
     else:
         video_path = Path(args.source).expanduser().resolve()
@@ -686,19 +938,42 @@ def main() -> None:
         si_iou_diff=args.si_diff,
         h_diff=args.h_diff,
         cues=cues,
+        save_previews=not args.no_previews,
     )
     manifest["source"] = args.source
     manifest["goal"] = "audit" if args.audit_only else args.goal
+    manifest["ui_lang"] = args.ui_lang
     manifest["subtitle_file"] = sub_path.as_posix() if sub_path else None
     manifest["transcript_file"] = transcript_path.as_posix()
     manifest["environment"] = env_info
 
     manifest_path = out_dir / "manifest.json"
+    map_path = out_dir / "map.html"
+    manifest["map_file"] = None if args.no_map else map_path.as_posix()
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
 
     skip_state = args.audit_only or args.goal in ("explain", "audit")
     if not skip_state:
         write_state(out_dir, args.source, args.mode, args.goal, manifest)
+
+    # Auto-render zero-LLM-token standalone interactive map.html if render_map.py is present
+    if not args.no_map:
+        render_script = SCRIPT_DIR / "render_map.py"
+        if render_script.exists():
+            try:
+                from render_map import render_video_skill_map  # noqa: E402
+
+                render_video_skill_map(
+                    manifest_path=manifest_path,
+                    out_path=map_path,
+                    plan_path=out_dir / "plan.md",
+                    notes_path=out_dir / "map_notes.json",
+                    state_path=out_dir / "state.json",
+                    lang=args.ui_lang,
+                    theme="standalone",
+                )
+            except Exception as exc:
+                print(f"Warning: map render skipped ({exc})", file=sys.stderr)
 
     s = manifest["stats"]
     detected = [k for k, v in env_info["tools"].items() if v]
@@ -713,8 +988,11 @@ def main() -> None:
     print(f"Skipped blank / [H] / [H+SI]: {s['skipped_blank_frames']} / {s['skipped_human_frames']} / {s['skipped_hybrid_frames']}")
     print(f"Skipped duplicates: {s['skipped_duplicate_frames']}")
     print(f"Saved [SI] / [H] / [H+SI]: {s['saved_si_frames']} / {s['saved_h_frames']} / {s['saved_hsi_frames']} (total: {s['saved_total_frames']})")
+    print(f"Full timeline chapters: {s['timeline_segments_total']} (lazy [H] previews: {s['lazy_preview_files']}, DO NOT auto-read)")
     print(f"Token/frame reduction: {s['token_reduction_percent']}%")
     print(f"Manifest: {manifest_path.as_posix()}")
+    if not args.no_map and map_path.exists():
+        print(f"Interactive Map: {map_path.as_posix()}")
     if manifest["frames"]:
         print("Extracted frames (read in parallel with manifest.json):")
         for fr in manifest["frames"]:

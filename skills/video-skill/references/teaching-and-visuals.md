@@ -33,15 +33,19 @@ Use when the user wants to **understand the video without modifying their repo**
 
 ---
 
-## 3. Token-Cost Transparency Rule (Mandatory Opt-In)
+## 3. Two Visual Tiers & Token-Cost Transparency
 
-Extra analysis and rich visuals cost extra tokens. **Always warn first and wait for opt-in** before doing any of the following:
-- Re-running extraction in `-si+h` mode to inspect skipped `[H]` human slides (mention approximate extra frame count from `manifest.json -> stats.skipped_human_frames`).
-- Building a custom interactive HTML visualization (`tmp/video-skill/visual.html`).
-- Deep line-by-line code commentary across many files when the user only asked for a quick build.
+Separate **deterministic navigation maps** from **bespoke LLM-authored concept visuals**:
+
+1. **Tier 1 — Interactive Video Map & Live Plan Graph (`render_map.py`)**:
+   - Standalone `tmp/video-skill/map.html`: **0 LLM tokens** (script-generated automatically and kept in sync by `PostToolUse`).
+   - Antigravity inline `<agent-embed>`: compact Apple-glass widget generated via `render_map.py --inline-out` (~900–1,300 output tokens), shown at Phase 3 & `explain` when `>= 3` timeline chapters exist (see [interactive-map.md](./interactive-map.md)).
+2. **Tier 2 — Bespoke Concept Simulator (`tmp/video-skill/visual.html`) or Full `-si+h` Re-Scan (Strict Opt-In)**:
+   - **Always warn first and wait for opt-in** before re-running `-si+h` across all skipped `[H]` frames or authoring a custom interactive HTML algorithm/dataflow simulator (`tmp/video-skill/visual.html`).
+   - For a single skipped `[H]` chapter, prefer the cheap path first: delegate to `video-skill-tutor` (`model: flash`) to discuss by transcript (**0 vision tokens**), or inspect **just 1** lazy `previews/h_*.jpg` frame on demand!
 
 ### Good Opt-In Offer Pattern
-> *"If you want to dig deeper into how the pipeline works, I can either: (1) inspect the `[H]` theory frames from the video (`-si+h`), or (2) build an interactive single-file HTML visualization of the architecture (`tmp/video-skill/visual.html`). Both use extra tokens, so I'll only do them if you ask."*
+> *"You can already click any `[H]` chapter on the Video Map to discuss it by transcript (0 vision tokens) or inspect just 1 preview frame. If you want a custom interactive HTML simulator of the LCEL streaming pipeline (`visual.html`) or a full `-si+h` scan, note that it spends extra tokens — just say the word."*
 
 ---
 
