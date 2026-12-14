@@ -161,7 +161,7 @@ video-skill/
 │       ├── SKILL.md
 │       └── references/
 │           └── evolve-protocol.md         # Anti-bloat, backup/rollback SOP & upstream redaction/consent rules
-├── plugin.json                            # Full Antigravity plugin manifest (v0.4.0)
+├── plugin.json                            # Full Antigravity plugin manifest (v0.4.1)
 ├── hooks.json                             # Deterministic lifecycle hooks
 ├── rules/AGENTS.md                        # Always-on guardrails
 ├── agents/

@@ -3,8 +3,16 @@
 ## 1. `yt-dlp` Download or Subtitle Failures
 
 ### YouTube bot-check / 403 / age-restricted video
-- Update `yt-dlp` via `uv`: `uv run --refresh --script <script> ...`
-- If cookies are needed on the user's machine, do **not** bypass auth walls silently; tell the user `yt-dlp` was blocked and ask them either to download the MP4 locally (and pass the local file path to `process_video_skill.py`) or approve using `--cookies-from-browser`.
+- Update `yt-dlp[default]` (includes the `yt-dlp-ejs` YouTube JS solver and `pycryptodomex`) via `uv`: `uv run --refresh --script <script> ...`
+- Verify the video is Public/Unlisted (not Private) and check whether a VPN/proxy IP triggered the YouTube check.
+- If authentication cookies are needed on the user's machine, do **not** bypass auth walls silently; tell the user `yt-dlp` was blocked and ask them to either:
+  1. Explicitly approve passing their own signed-in browser session:
+     ```bash
+     uv run --script <script> "<url>" --cookies-from-browser firefox   # or edge / chrome / brave / safari
+     ```
+     *(On Windows, Chrome/Edge lock their cookie DB while running or use App-Bound Encryption — close the browser first, use `firefox`, or export Netscape cookies and pass `--cookies path/to/cookies.txt`.)*
+  2. Download the MP4 locally and pass the local file path (add `--subs <path>` if needed).
+- Use `--no-cache` to bypass persistent `$PLUGIN_DATA/media-cache` reads when forcing a fresh download (e.g., after changing `--max-height` or recovering missing subtitles).
 
 ### Subtitles unavailable (`transcript_status: "missing"`)
 - Many Video Skill frames include burned-in bottom subtitles on the PNG itself — check those directly when inspecting `frames/*.png`.
@@ -39,8 +47,8 @@ Check `classifier_used` in `tmp/video-skill/manifest.json`:
 
 ## 4. Missing Dependencies (`cv2` / `yt_dlp`)
 
-- Preferred path: run via `uv run --script "<SKILL_DIR>/scripts/process_video_skill.py" ...` — PEP 723 metadata automatically resolves `yt-dlp`, `opencv-python-headless`, and `numpy` in an isolated ephemeral environment without touching the user's project `.venv`.
-- If `uv` is not installed: install into a dedicated tool venv or run `python -m pip install -q yt-dlp opencv-python-headless numpy`.
+- Preferred path: run via `uv run --script "<SKILL_DIR>/scripts/process_video_skill.py" ...` — PEP 723 metadata automatically resolves `yt-dlp[default]` (including `yt-dlp-ejs` and `pycryptodomex`), `opencv-python-headless`, and `numpy` in an isolated ephemeral environment without touching the user's project `.venv`.
+- If `uv` is not installed: install into a dedicated tool venv or run `python -m pip install -q "yt-dlp[default]" opencv-python-headless numpy`.
 
 ## 5. Approval Gate / HITL State Management
 

@@ -22,7 +22,7 @@ VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 
 VIDEO_URL_RE = re.compile(
-    r"(https?://(?:www\.)?(?:youtube\.com/watch|youtu\.be/|bilibili\.com/video/)\S+|\S+\.(?:mp4|mkv|webm)\b)",
+    r"(https?://(?:(?:www|m)\.)?(?:youtube\.com/(?:watch|shorts|live)|youtu\.be/|bilibili\.com/video/)\S+|\S+\.(?:mp4|mkv|webm|mov)\b)",
     re.IGNORECASE,
 )
 VIDEO_SKILL_HINT_RE = re.compile(
@@ -371,25 +371,26 @@ def cmd_post_tool(inp: dict[str, Any]) -> None:
         if _is_in_video_skill_tmp(resolved_target):
             fname = resolved_target.name.lower()
             vs_dir = resolved_target.parent
-            if fname == "plan.md":
-                # Sibling tmp/video-skill/ -> base workdir is two levels above plan.md
-                base_dir = vs_dir.parent.parent
-                state = _load_state(base_dir)
-                if state:
-                    changed = _stamp_trace_meta(state, inp)
-                    if state.get("status") == "extracted":
-                        state["status"] = "awaiting_approval"
-                        state["plan_written_at"] = datetime.now(timezone.utc).isoformat()
-                        changed = True
-                    if changed:
+            if vs_dir.name.lower() == "video-skill" and vs_dir.parent.name.lower() == "tmp":
+                if fname == "plan.md":
+                    # Sibling tmp/video-skill/ -> base workdir is two levels above plan.md
+                    base_dir = vs_dir.parent.parent
+                    state = _load_state(base_dir)
+                    if state:
+                        changed = _stamp_trace_meta(state, inp)
+                        if state.get("status") == "extracted":
+                            state["status"] = "awaiting_approval"
+                            state["plan_written_at"] = datetime.now(timezone.utc).isoformat()
+                            changed = True
+                        if changed:
+                            _save_state(base_dir, state)
+                    _refresh_map_if_available(vs_dir)
+                elif fname == "map_notes.json":
+                    base_dir = vs_dir.parent.parent
+                    state = _load_state(base_dir)
+                    if state and _stamp_trace_meta(state, inp):
                         _save_state(base_dir, state)
-                _refresh_map_if_available(vs_dir)
-            elif fname == "map_notes.json":
-                base_dir = vs_dir.parent.parent
-                state = _load_state(base_dir)
-                if state and _stamp_trace_meta(state, inp):
-                    _save_state(base_dir, state)
-                _refresh_map_if_available(vs_dir)
+                    _refresh_map_if_available(vs_dir)
 
     # Per Antigravity PostToolUse contract, always output {}
     _emit({})

@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#   "yt-dlp>=2024.10.0",
+#   "yt-dlp[default]>=2025.12.0",
 #   "opencv-python-headless>=4.9.0",
 #   "numpy>=1.26.0",
 # ]
@@ -91,12 +91,12 @@ def _require_cv_deps() -> tuple[Any, Any]:
     except ImportError as exc:
         raise RuntimeError(
             "Missing OpenCV/NumPy. Run with `uv run --script <script>` or install: "
-            "`pip install yt-dlp opencv-python-headless numpy`."
+            "`pip install \"yt-dlp[default]\" opencv-python-headless numpy`."
         ) from exc
 
 
 def _detect_js_runtime() -> str | None:
-    for rt in ("deno", "node", "bun", "quickjs"):
+    for rt in ("deno", "node", "quickjs", "bun"):
         if shutil.which(rt):
             return rt
     return None
@@ -128,6 +128,22 @@ def _resolve_cache_dir(explicit: Path | None) -> Path | None:
     return None
 
 
+def _find_video_files(directory: Path) -> list[Path]:
+    return [
+        p
+        for ext in ("mp4", "mkv", "webm", "mov")
+        for p in directory.glob(f"video.{ext}")
+    ]
+
+
+def _find_sub_files(directory: Path) -> list[Path]:
+    return [
+        p
+        for ext in ("vtt", "srt", "json3")
+        for p in directory.glob(f"video*.{ext}")
+    ]
+
+
 def download_remote_media(
     url: str,
     out_dir: Path,
@@ -135,14 +151,18 @@ def download_remote_media(
     max_height: int,
     skip_download_if_cached: bool,
     cache_dir: Path | None = None,
+    cookies_from_browser: str | None = None,
+    cookies_file: Path | None = None,
+    use_cache: bool = True,
 ) -> tuple[Path, Path | None]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    cached_videos = (
-        list(out_dir.glob("video.mp4"))
-        + list(out_dir.glob("video.mkv"))
-        + list(out_dir.glob("video.webm"))
-    )
-    cached_subs = list(out_dir.glob("video*.vtt")) + list(out_dir.glob("video*.srt")) + list(out_dir.glob("video*.json3"))
+    if cookies_file is not None:
+        cookies_file = cookies_file.expanduser().resolve()
+        if not cookies_file.exists():
+            raise FileNotFoundError(f"Cookies file not found: {cookies_file}")
+
+    cached_videos = _find_video_files(out_dir)
+    cached_subs = _find_sub_files(out_dir)
 
     if skip_download_if_cached and cached_videos:
         return cached_videos[0], pick_best_subtitle(cached_subs, langs)
@@ -150,24 +170,24 @@ def download_remote_media(
     # Check persistent cross-workspace URL cache (e.g. $PLUGIN_DATA/media-cache)
     cache_slot: Path | None = None
     if cache_dir is not None:
-        url_key = hashlib.sha256(url.strip().encode("utf-8")).hexdigest()[:16]
+        key_src = url.strip() if max_height == 1080 else f"{url.strip()}|h={max_height}"
+        url_key = hashlib.sha256(key_src.encode("utf-8")).hexdigest()[:16]
         cache_slot = cache_dir / url_key
-        slot_videos = (
-            list(cache_slot.glob("video.mp4"))
-            + list(cache_slot.glob("video.mkv"))
-            + list(cache_slot.glob("video.webm"))
-        )
-        if slot_videos:
-            for old in cached_videos + cached_subs:
-                old.unlink(missing_ok=True)
-            copied_video = out_dir / slot_videos[0].name
-            shutil.copy2(slot_videos[0], copied_video)
-            copied_subs: list[Path] = []
-            for sub in list(cache_slot.glob("video*.vtt")) + list(cache_slot.glob("video*.srt")) + list(cache_slot.glob("video*.json3")):
-                dst_sub = out_dir / sub.name
-                shutil.copy2(sub, dst_sub)
-                copied_subs.append(dst_sub)
-            return copied_video, pick_best_subtitle(copied_subs, langs)
+        if use_cache and cache_slot.exists():
+            slot_videos = _find_video_files(cache_slot)
+            slot_subs = _find_sub_files(cache_slot)
+            cookies_supplied = bool(cookies_from_browser or cookies_file)
+            if slot_videos and (slot_subs or not cookies_supplied):
+                for old in cached_videos + cached_subs:
+                    old.unlink(missing_ok=True)
+                copied_video = out_dir / slot_videos[0].name
+                shutil.copy2(slot_videos[0], copied_video)
+                copied_subs: list[Path] = []
+                for sub in slot_subs:
+                    dst_sub = out_dir / sub.name
+                    shutil.copy2(sub, dst_sub)
+                    copied_subs.append(dst_sub)
+                return copied_video, pick_best_subtitle(copied_subs, langs)
 
     # Clear stale downloads before fetching fresh media
     for old in cached_videos + cached_subs:
@@ -212,29 +232,46 @@ def download_remote_media(
     js_rt = _detect_js_runtime()
     if js_rt:
         cmd.extend(["--js-runtimes", js_rt])
+    if cookies_from_browser:
+        cmd.extend(["--cookies-from-browser", cookies_from_browser])
+    elif cookies_file is not None:
+        cmd.extend(["--cookies", str(cookies_file)])
     cmd.append(url)
 
     result = subprocess.run(cmd, capture_output=True, text=True)
 
-    video_files = (
-        list(out_dir.glob("video.mp4"))
-        + list(out_dir.glob("video.mkv"))
-        + list(out_dir.glob("video.webm"))
-    )
+    video_files = _find_video_files(out_dir)
     if not video_files:
-        err_tail = (result.stderr or result.stdout or "").strip()[-800:]
-        raise RuntimeError(f"yt-dlp failed to download video into {out_dir}:\n{err_tail}")
+        err_tail = (result.stderr or result.stdout or "").strip()[-1000:]
+        hints: list[str] = []
+        low = err_tail.lower()
+        if "sign in to confirm" in low or "not a bot" in low or "http error 403" in low:
+            hints.append(
+                "YouTube blocked anonymous download (bot-check / 403). Recovery options:\n"
+                "  1. Refresh yt-dlp: rerun with `uv run --refresh --script ...`\n"
+                "  2. Check video visibility (Public/Unlisted) and try without VPN/proxy if active\n"
+                "  3. With explicit user approval, authenticate using your own browser session:\n"
+                "     --cookies-from-browser firefox   (or edge / chrome / brave / safari)\n"
+                "     or pass exported Netscape cookies: --cookies path/to/cookies.txt\n"
+                "  4. Or download the MP4 locally and pass the local file path instead of the URL."
+            )
+        if "cookie database" in low or "dpapi" in low or "failed to decrypt" in low:
+            hints.append(
+                "Browser cookie access failed (on Windows, Chrome/Edge lock their cookie DB while open "
+                "or use App-Bound Encryption). Close the browser and retry, use `--cookies-from-browser firefox`, "
+                "export Netscape cookies via `--cookies cookies.txt`, or pass a locally downloaded MP4."
+            )
+        hint_block = ("\n\nHint:\n" + "\n".join(hints)) if hints else ""
+        raise RuntimeError(f"yt-dlp failed to download video into {out_dir}:\n{err_tail}{hint_block}")
 
-    sub_files = (
-        list(out_dir.glob("video*.vtt"))
-        + list(out_dir.glob("video*.srt"))
-        + list(out_dir.glob("video*.json3"))
-    )
+    sub_files = _find_sub_files(out_dir)
 
     # Populate persistent cache slot on fresh download
     if cache_slot is not None:
         try:
             cache_slot.mkdir(parents=True, exist_ok=True)
+            for old_slot in _find_video_files(cache_slot) + _find_sub_files(cache_slot):
+                old_slot.unlink(missing_ok=True)
             shutil.copy2(video_files[0], cache_slot / video_files[0].name)
             for sf in sub_files:
                 shutil.copy2(sf, cache_slot / sf.name)
@@ -242,6 +279,18 @@ def download_remote_media(
             pass
 
     return video_files[0], pick_best_subtitle(sub_files, langs)
+
+
+def _stem_matches_subtitle(video_stem: str, sub_stem: str) -> bool:
+    if sub_stem.startswith(video_stem):
+        return True
+    base_sub = sub_stem.split(".", 1)[0]
+    return bool(base_sub) and (
+        video_stem == base_sub
+        or video_stem.startswith(f"{base_sub}-")
+        or video_stem.startswith(f"{base_sub}_")
+        or video_stem.startswith(f"{base_sub}.")
+    )
 
 
 def find_local_subtitle(video_path: Path, explicit_subs: Path | None, langs: list[str]) -> Path | None:
@@ -256,7 +305,7 @@ def find_local_subtitle(video_path: Path, explicit_subs: Path | None, langs: lis
         p
         for ext in ("*.vtt", "*.srt", "*.json3")
         for p in parent.glob(ext)
-        if p.stem.startswith(stem)
+        if _stem_matches_subtitle(stem, p.stem)
     ]
     if candidates:
         return pick_best_subtitle(candidates, langs)
@@ -394,6 +443,68 @@ def _frames_are_same_slide(
     # [H] and [H+SI]: grayscale content-ROI mean absdiff
     diff = float(np.mean(cv2.absdiff(a.content_thumb, b.content_thumb)))
     return diff < h_diff
+
+
+def _is_si_transition_blip(
+    np: Any,
+    segments: list[list[SampledMeta]],
+    idx: int,
+    interval_sec: float,
+) -> bool:
+    """Detect <=1.5s crossfade / fade-in / fade-out ghost frames adjacent to settled [SI] slides.
+
+    During a crossfade between Slide A and Slide B, nearly all bright foreground text pixels
+    in the transition sample fall inside (A.text_mask | B.text_mask), yielding coverage ~0.95-1.00
+    (whereas a genuinely distinct short slide has coverage ~0.15-0.45).
+    """
+    seg = segments[idx]
+    if not seg or seg[0].frame_type != "si":
+        return False
+    span_sec = seg[-1].timestamp_sec - seg[0].timestamp_sec
+    if len(seg) > 2 or span_sec > 1.5 or (len(seg) * interval_sec) > 1.5:
+        return False
+
+    max_gap = max(2, int(round(interval_sec * 2)))
+    prev_seg = segments[idx - 1] if idx > 0 else None
+    next_seg = segments[idx + 1] if idx + 1 < len(segments) else None
+
+    adj_prev = (
+        prev_seg is not None
+        and prev_seg[0].frame_type == "si"
+        and len(prev_seg) >= 2
+        and (seg[0].timestamp_sec - prev_seg[-1].timestamp_sec) <= max_gap
+    )
+    adj_next = (
+        next_seg is not None
+        and next_seg[0].frame_type == "si"
+        and len(next_seg) >= 2
+        and (next_seg[0].timestamp_sec - seg[-1].timestamp_sec) <= max_gap
+    )
+    if not (adj_prev or adj_next):
+        return False
+
+    combined = None
+    if adj_prev and prev_seg is not None:
+        p_ref = prev_seg[-2] if len(prev_seg) >= 3 else prev_seg[-1]
+        combined = p_ref.text_mask > 0
+    if adj_next and next_seg is not None:
+        n_ref = next_seg[1] if len(next_seg) >= 3 else next_seg[0]
+        next_fg = n_ref.text_mask > 0
+        combined = next_fg if combined is None else (combined | next_fg)
+
+    if combined is None:
+        return False
+
+    threshold = 0.85 if (adj_prev and adj_next) else 0.90
+    for s in seg:
+        fg = s.text_mask > 0
+        count = int(np.sum(fg))
+        if count == 0:
+            continue
+        coverage = int(np.sum(fg & combined)) / count
+        if coverage < threshold:
+            return False
+    return True
 
 
 def _pick_best_frame_in_segment(cv2: Any, np: Any, seg: list[SampledMeta]) -> SampledMeta:
@@ -615,126 +726,137 @@ def extract_keyframes(
     if not cap.isOpened():
         raise RuntimeError(f"Failed to open video: {video_path}")
 
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    if fps <= 0:
-        fps = 30.0
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    duration_sec = round(total_frames / fps, 2) if total_frames > 0 else 0.0
-    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
-    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        if fps <= 0:
+            fps = 30.0
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        duration_sec = round(total_frames / fps, 2) if total_frames > 0 else 0.0
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
 
-    frame_step = max(1, int(round(fps * interval_sec)))
+        frame_step = max(1, int(round(fps * interval_sec)))
 
-    # Pass 1: fast sequential grab at 1 FPS to collect lightweight metrics & thumbnails
-    samples: list[SampledMeta] = []
-    frame_idx = 0
-    while True:
-        if not cap.grab():
-            break
-        if frame_idx % frame_step == 0:
-            ok, frame = cap.retrieve()
-            if not ok:
+        # Pass 1: fast sequential grab at 1 FPS to collect lightweight metrics & thumbnails
+        samples: list[SampledMeta] = []
+        frame_idx = 0
+        while True:
+            if not cap.grab():
                 break
-            ts_sec = int(round(frame_idx / fps))
-            samples.append(_measure_sample(cv2, np, frame, frame_idx, ts_sec))
-        frame_idx += 1
+            if frame_idx % frame_step == 0:
+                ok, frame = cap.retrieve()
+                if not ok:
+                    break
+                ts_sec = int(round(frame_idx / fps))
+                samples.append(_measure_sample(cv2, np, frame, frame_idx, ts_sec))
+            frame_idx += 1
 
-    classifier_used = _classify_samples(samples, classifier_mode, dark_threshold)
+        if duration_sec <= 0.0 and frame_idx > 0:
+            duration_sec = round(frame_idx / fps, 2)
 
-    # Filter according to requested mode
-    keep_types = {"si"}
-    if mode == "si+h":
-        keep_types.update({"h", "h+si"})
-    elif include_hybrid:
-        keep_types.add("h+si")
+        classifier_used = _classify_samples(samples, classifier_mode, dark_threshold)
 
-    skipped_human = 0
-    skipped_hybrid = 0
-    skipped_blank = 0
-    eligible: list[SampledMeta] = []
-    for s in samples:
-        if s.frame_type == "blank":
-            skipped_blank += 1
-        elif s.frame_type in keep_types:
-            eligible.append(s)
-        elif s.frame_type == "h":
-            skipped_human += 1
-        elif s.frame_type == "h+si":
-            skipped_hybrid += 1
+        # Filter according to requested mode
+        keep_types = {"si"}
+        if mode == "si+h":
+            keep_types.update({"h", "h+si"})
+        elif include_hybrid:
+            keep_types.add("h+si")
 
-    # Cluster contiguous identical slides into segments [start_sec..end_sec]
-    segments: list[list[SampledMeta]] = []
-    for s in eligible:
-        if (
-            segments
-            and (s.timestamp_sec - segments[-1][-1].timestamp_sec) <= max(3, int(round(interval_sec * 3)))
-            and _frames_are_same_slide(cv2, np, segments[-1][-1], s, si_iou_diff, h_diff)
-        ):
-            segments[-1].append(s)
-        else:
-            segments.append([s])
+        skipped_human = 0
+        skipped_hybrid = 0
+        skipped_blank = 0
+        eligible: list[SampledMeta] = []
+        for s in samples:
+            if s.frame_type == "blank":
+                skipped_blank += 1
+            elif s.frame_type in keep_types:
+                eligible.append(s)
+            elif s.frame_type == "h":
+                skipped_human += 1
+            elif s.frame_type == "h+si":
+                skipped_hybrid += 1
 
-    # Also skip non-contiguous identical [SI] repeats only if literally identical to immediately prior saved slide
-    selected_segments: list[tuple[list[SampledMeta], SampledMeta]] = []
-    last_saved_by_type: dict[str, SampledMeta] = {}
-    skipped_duplicates = 0
+        # Cluster contiguous identical slides into segments [start_sec..end_sec]
+        segments: list[list[SampledMeta]] = []
+        for s in eligible:
+            if (
+                segments
+                and (s.timestamp_sec - segments[-1][-1].timestamp_sec) <= max(3, int(round(interval_sec * 3)))
+                and _frames_are_same_slide(cv2, np, segments[-1][-1], s, si_iou_diff, h_diff)
+            ):
+                segments[-1].append(s)
+            else:
+                segments.append([s])
 
-    for seg in segments:
-        best = _pick_best_frame_in_segment(cv2, np, seg)
-        skipped_duplicates += len(seg) - 1
-        prev_saved = last_saved_by_type.get(best.frame_type)
-        if prev_saved is not None and _frames_are_same_slide(cv2, np, prev_saved, best, si_iou_diff, h_diff):
-            skipped_duplicates += 1
-            continue
-        selected_segments.append((seg, best))
-        last_saved_by_type[best.frame_type] = best
+        # Also skip non-contiguous identical [SI] repeats only if literally identical to immediately prior saved slide
+        selected_segments: list[tuple[list[SampledMeta], SampledMeta]] = []
+        last_saved_by_type: dict[str, SampledMeta] = {}
+        skipped_duplicates = 0
 
-    # Pass 2: seek directly to the exact selected best frames and save lossless PNGs
-    saved_frames: list[dict[str, Any]] = []
-    for seg, best in selected_segments:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, best.frame_idx)
-        ok, frame = cap.read()
-        if not ok:
-            continue
+        for seg_idx, seg in enumerate(segments):
+            if _is_si_transition_blip(np, segments, seg_idx, interval_sec):
+                skipped_duplicates += len(seg)
+                continue
+            best = _pick_best_frame_in_segment(cv2, np, seg)
+            skipped_duplicates += len(seg) - 1
+            prev_saved = last_saved_by_type.get(best.frame_type)
+            if prev_saved is not None and _frames_are_same_slide(cv2, np, prev_saved, best, si_iou_diff, h_diff):
+                skipped_duplicates += 1
+                continue
+            selected_segments.append((seg, best))
+            last_saved_by_type[best.frame_type] = best
 
-        prefix = "hsi" if best.frame_type == "h+si" else best.frame_type
-        filename = f"{prefix}_{best.timestamp_sec:04d}s.png"
-        filepath = frames_dir / filename
-        cv2.imwrite(str(filepath), frame)
+        # Pass 2: seek directly to the exact selected best frames and save lossless PNGs
+        saved_frames: list[dict[str, Any]] = []
+        used_filenames: set[str] = set()
+        for seg, best in selected_segments:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, best.frame_idx)
+            ok, frame = cap.read()
+            if not ok:
+                continue
 
-        start_sec = seg[0].timestamp_sec
-        end_sec = seg[-1].timestamp_sec
-        excerpt = slice_transcript(cues, start_sec, end_sec, pad_sec=2.0)
+            prefix = "hsi" if best.frame_type == "h+si" else best.frame_type
+            filename = f"{prefix}_{best.timestamp_sec:04d}s.png"
+            if filename in used_filenames:
+                filename = f"{prefix}_{best.timestamp_sec:04d}s_f{best.frame_idx}.png"
+            used_filenames.add(filename)
+            filepath = frames_dir / filename
+            cv2.imwrite(str(filepath), frame)
 
-        saved_frames.append(
-            {
-                "file": filepath.as_posix(),
-                "filename": filename,
-                "type": best.frame_type,
-                "timestamp_sec": best.timestamp_sec,
-                "start_sec": start_sec,
-                "end_sec": end_sec,
-                "segment_samples": len(seg),
-                "brightness": round(best.mean_brightness, 2),
-                "dark_ratio": round(best.dark_ratio, 3),
-                "purple_badge_ratio": round(best.purple_ratio, 4),
-                "transcript_excerpt": excerpt,
-            }
+            start_sec = seg[0].timestamp_sec
+            end_sec = seg[-1].timestamp_sec
+            excerpt = slice_transcript(cues, start_sec, end_sec, pad_sec=2.0)
+
+            saved_frames.append(
+                {
+                    "file": filepath.as_posix(),
+                    "filename": filename,
+                    "type": best.frame_type,
+                    "timestamp_sec": best.timestamp_sec,
+                    "start_sec": start_sec,
+                    "end_sec": end_sec,
+                    "segment_samples": len(seg),
+                    "brightness": round(best.mean_brightness, 2),
+                    "dark_ratio": round(best.dark_ratio, 3),
+                    "purple_badge_ratio": round(best.purple_ratio, 4),
+                    "transcript_excerpt": excerpt,
+                }
+            )
+
+        # Pass 2b: build complete chronological timeline[] + lazy [H]/[H+SI] previews (0 extra vision tokens!)
+        timeline = _build_full_timeline(
+            cv2=cv2,
+            np=np,
+            cap=cap,
+            samples=samples,
+            saved_frames=saved_frames,
+            out_dir=out_dir,
+            cues=cues,
+            save_previews=save_previews,
         )
-
-    # Pass 2b: build complete chronological timeline[] + lazy [H]/[H+SI] previews (0 extra vision tokens!)
-    timeline = _build_full_timeline(
-        cv2=cv2,
-        np=np,
-        cap=cap,
-        samples=samples,
-        saved_frames=saved_frames,
-        out_dir=out_dir,
-        cues=cues,
-        save_previews=save_previews,
-    )
-
-    cap.release()
+    finally:
+        cap.release()
 
     sampled_total = len(samples)
     saved_si = sum(1 for f in saved_frames if f["type"] == "si")
@@ -825,7 +947,7 @@ def main() -> None:
         "--subs",
         type=Path,
         default=None,
-        help="Optional explicit subtitle or HyperFrames narration.json path (for local videos)",
+        help="Optional explicit subtitle or HyperFrames narration.json path (works with local videos and URLs)",
     )
     parser.add_argument(
         "--langs",
@@ -900,12 +1022,38 @@ def main() -> None:
         action="store_true",
         help="Reuse already-downloaded video/subs in --out-dir if present",
     )
+    cookie_group = parser.add_mutually_exclusive_group()
+    cookie_group.add_argument(
+        "--cookies-from-browser",
+        default=None,
+        metavar="BROWSER",
+        help=(
+            "Opt-in: pass browser spec to yt-dlp --cookies-from-browser "
+            "(e.g., firefox, edge, chrome, brave, safari, or chrome:Default). "
+            "Use only with explicit user approval."
+        ),
+    )
+    cookie_group.add_argument(
+        "--cookies",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="Opt-in: path to a Netscape-format cookies.txt file for yt-dlp --cookies",
+    )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Bypass persistent media cache reads and force a fresh download",
+    )
     parser.add_argument(
         "--audit-only",
         action="store_true",
         help="Do not write state.json approval-gate lock (useful for auditing your own rendered MP4)",
     )
     args = parser.parse_args()
+
+    if args.interval <= 0:
+        parser.error("--interval must be > 0")
 
     out_dir: Path = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -915,8 +1063,20 @@ def main() -> None:
 
     if URL_RE.match(args.source):
         video_path, sub_path = download_remote_media(
-            args.source, out_dir, langs, args.max_height, args.reuse_video, cache_dir=cache_dir
+            args.source,
+            out_dir,
+            langs,
+            args.max_height,
+            args.reuse_video,
+            cache_dir=cache_dir,
+            cookies_from_browser=args.cookies_from_browser,
+            cookies_file=args.cookies,
+            use_cache=not args.no_cache,
         )
+        if args.subs is not None:
+            if not args.subs.exists():
+                raise FileNotFoundError(f"Subtitle file not found: {args.subs}")
+            sub_path = args.subs.expanduser().resolve()
     else:
         video_path = Path(args.source).expanduser().resolve()
         if not video_path.exists():

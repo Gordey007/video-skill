@@ -1,7 +1,7 @@
 {
   "name": "video-skill",
   "displayName": "Video Skill",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Build, co-build, explain, or audit dual-layer [SI]/[H] Video Skill tutorials with ~98% vision-token reduction, Apple-glass Interactive Video Map & Live Plan Graph, HITL hooks, flash-tiered subagents, and a modular self-improving feedback & safe plugin evolution loop.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

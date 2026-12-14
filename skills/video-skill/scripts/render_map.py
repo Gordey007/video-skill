@@ -269,6 +269,7 @@ def parse_plan_markdown(plan_path: Path | None) -> dict[str, Any]:
 
     # Parse checkboxed Living Execution Plan steps (or numbered steps fallback)
     step_lines = _find_sec("living execution", "execution steps", "ordered execution", "план выполнения")
+    has_checkboxes = any(re.match(r"^\s*-\s+\[[ xX!]\]\s+", l) for l in step_lines)
     step_idx = 0
     for line in step_lines:
         cb = re.match(r"^\s*-\s+\[([ xX!])\]\s+(.+)$", line)
@@ -278,18 +279,18 @@ def parse_plan_markdown(plan_path: Path | None) -> dict[str, Any]:
             body = cb.group(2).strip()
             status = "done" if mark == "x" else ("blocked" if mark == "!" else "pending")
             clean = re.sub(r"\*\*([^*]+)\*\*", r"\1", body)
-            parts = re.split(r"\s*[:—–-]\s*", clean, maxsplit=1)
+            parts = re.split(r"(?::\s+|\s+[—–-]\s+|\s*[—–]\s*)", clean, maxsplit=1)
             title = parts[0].strip()[:60]
             detail = parts[1].strip() if len(parts) > 1 else clean
             parsed["steps"].append(
                 {"id": f"step-{step_idx}", "title": title, "detail": detail, "status": status}
             )
-        else:
+        elif not has_checkboxes:
             num = re.match(r"^\s*(\d+)\.\s+(.+)$", line)
-            if num and not parsed["steps"] or (num and step_idx > 0 and not any(l.strip().startswith("- [") for l in step_lines)):
+            if num:
                 step_idx += 1
                 clean = re.sub(r"\*\*([^*]+)\*\*", r"\1", num.group(2).strip())
-                parts = re.split(r"\s*[:—–-]\s*", clean, maxsplit=1)
+                parts = re.split(r"(?::\s+|\s+[—–-]\s+|\s*[—–]\s*)", clean, maxsplit=1)
                 parsed["steps"].append(
                     {
                         "id": f"step-{step_idx}",
@@ -789,6 +790,9 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
     function fmt(tpl, vars) {{
       return tpl.replace(/\\{{(\\w+)\\}}/g, (_, k) => vars[k] ?? "");
     }}
+    function esc(s) {{
+      return String(s ?? "").replace(/[&<>"']/g, c => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}}[c]));
+    }}
     function copyPrompt(text, toastId) {{
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).catch(() => {{}});
       const el = document.getElementById(toastId);
@@ -821,7 +825,7 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
 
       const pendingPrep = (DATA.humanPrep || []).filter(p => p.status === "pending" || p.status === "blocked").length;
       const prepText = pendingPrep > 0 ? fmt(T.prep_pending, {{ n: pendingPrep }}) : (DATA.humanPrep.length ? T.prep_done : T.prep_none);
-      document.getElementById("f-prep").innerHTML = `<strong style="color:var(--fg)">${{T.prep_label}}:</strong> <span style="color:${{pendingPrep ? 'var(--warn)' : 'var(--ok)'}}">${{prepText}}</span>`;
+      document.getElementById("f-prep").innerHTML = `<strong style="color:var(--fg)">${{esc(T.prep_label)}}:</strong> <span style="color:${{pendingPrep ? 'var(--warn)' : 'var(--ok)'}}">${{esc(prepText)}}</span>`;
       document.getElementById("f-env").textContent = DATA.envSummary;
 
       const fa = document.getElementById("f-actions");
@@ -878,7 +882,7 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
         const b = document.createElement("button");
         b.className = "chip" + (s.id === activeSegId ? " active" : "");
         const dotColor = s.type === "si" ? "var(--si)" : s.type === "h+si" ? "var(--hsi)" : "var(--subtle)";
-        b.innerHTML = `<span class="dot" style="background:${{dotColor}}"></span><span style="font-family:var(--mono)">${{s.time.split(" ")[0]}}</span><span>${{s.short}}</span>`;
+        b.innerHTML = `<span class="dot" style="background:${{dotColor}}"></span><span style="font-family:var(--mono)">${{esc(s.time.split(" ")[0])}}</span><span>${{esc(s.short)}}</span>`;
         b.onclick = () => {{ activeSegId = s.id; showPreview = false; showTranscript = false; renderMap(); }};
         pills.appendChild(b);
       }});
@@ -897,7 +901,7 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
       vEl.className = "pill " + (seg.vision ? "pill-ok" : "");
 
       const tagsEl = document.getElementById("ins-tags");
-      tagsEl.innerHTML = (seg.tags || []).map(t => `<span class="tag">${{t}}</span>`).join("");
+      tagsEl.innerHTML = (seg.tags || []).map(t => `<span class="tag">${{esc(t)}}</span>`).join("");
 
       const acts = document.getElementById("ins-actions");
       acts.innerHTML = "";
@@ -938,7 +942,7 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
 
       const pBox = document.getElementById("ins-previews");
       pBox.className = "preview-box" + (showPreview ? " open" : "");
-      pBox.innerHTML = showPreview ? (seg.previews || []).map(src => `<img src="${{src}}" alt="${{seg.title}}" loading="lazy" />`).join("") : "";
+      pBox.innerHTML = showPreview ? (seg.previews || []).map(src => `<img src="${{esc(src)}}" alt="${{esc(seg.title)}}" loading="lazy" />`).join("") : "";
 
       const tBox = document.getElementById("ins-transcript");
       tBox.className = "transcript-box" + (showTranscript ? " open" : "");
@@ -963,11 +967,11 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
         const dotColor = n.status === "done" ? "var(--ok)" : n.status === "blocked" ? "var(--warn)" : "var(--subtle)";
         card.innerHTML = `
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-            <span style="font-family:var(--mono);font-size:10.5px;text-transform:uppercase;color:var(--subtle);">${{n.kind}}</span>
+            <span style="font-family:var(--mono);font-size:10.5px;text-transform:uppercase;color:var(--subtle);">${{esc(n.kind)}}</span>
             <span class="dot" style="background:${{dotColor}}"></span>
           </div>
-          <div style="font-weight:600;font-size:12.5px;color:var(--fg);">${{n.label}}</div>
-          <div style="font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{T["st_" + n.status] || n.status}}</div>
+          <div style="font-weight:600;font-size:12.5px;color:var(--fg);">${{esc(n.label)}}</div>
+          <div style="font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{esc(T["st_" + n.status] || n.status)}}</div>
         `;
         card.onclick = () => {{ activeNodeId = n.id; renderPlan(); }};
         row.appendChild(card);
@@ -992,7 +996,7 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
       if (node.kind === "human" && node.items && node.items.length) {{
         prepBox.classList.remove("hidden");
         prepBox.innerHTML = `<ul class="mini-list">` + node.items.map(p =>
-          `<li><strong>${{p.id}}</strong> (${{T["st_" + p.status] || p.status}}): ${{p.task}}${{p.fallback ? " — <em>" + p.fallback + "</em>" : ""}}</li>`
+          `<li><strong>${{esc(p.id)}}</strong> (${{esc(T["st_" + p.status] || p.status)}}): ${{esc(p.task)}}${{p.fallback ? " — <em>" + esc(p.fallback) + "</em>" : ""}}</li>`
         ).join("") + `</ul>`;
       }} else {{
         prepBox.classList.add("hidden");
@@ -1022,10 +1026,10 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
       const logs = document.getElementById("plan-logs");
       logs.innerHTML = "";
       if (DATA.amendments.length) {{
-        logs.innerHTML += `<div class="inspector"><strong style="font-size:12.5px;">${{T.amendments_title}}</strong><ul class="mini-list">${{DATA.amendments.map(x => `<li>${{x}}</li>`).join("")}}</ul></div>`;
+        logs.innerHTML += `<div class="inspector"><strong style="font-size:12.5px;">${{esc(T.amendments_title)}}</strong><ul class="mini-list">${{DATA.amendments.map(x => `<li>${{esc(x)}}</li>`).join("")}}</ul></div>`;
       }}
       if (DATA.log.length) {{
-        logs.innerHTML += `<div class="inspector"><strong style="font-size:12.5px;">${{T.log_title}}</strong><ul class="mini-list">${{DATA.log.map(x => `<li>${{x}}</li>`).join("")}}</ul></div>`;
+        logs.innerHTML += `<div class="inspector"><strong style="font-size:12.5px;">${{esc(T.log_title)}}</strong><ul class="mini-list">${{DATA.log.map(x => `<li>${{esc(x)}}</li>`).join("")}}</ul></div>`;
       }}
     }}
 
@@ -1162,6 +1166,7 @@ def _render_antigravity_inline_html(vm: dict[str, Any]) -> str:
     let segId = (DATA.segments.find(s => !s.vision) || DATA.segments[0] || {{}}).id || "";
     let nodeId = (DATA.graphNodes.find(n => n.status === "blocked") || DATA.graphNodes.find(n => n.status === "pending") || DATA.graphNodes[0] || {{}}).id || "";
     const fmt = (s, v) => s.replace(/\\{{(\\w+)\\}}/g, (_, k) => v[k] ?? "");
+    const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}}[c]));
     function cp(txt, tid) {{
       if (navigator.clipboard) navigator.clipboard.writeText(txt).catch(() => {{}});
       const el = document.getElementById(tid);
@@ -1184,7 +1189,7 @@ def _render_antigravity_inline_html(vm: dict[str, Any]) -> str:
       document.getElementById("tl-time-span").textContent = `00:00 → ${{DATA.durationLabel}}`;
       const pend = (DATA.humanPrep || []).filter(p => p.status === "pending" || p.status === "blocked").length;
       const pTxt = pend ? fmt(T.prep_pending, {{ n: pend }}) : (DATA.humanPrep.length ? T.prep_done : T.prep_none);
-      document.getElementById("f-prep").innerHTML = `<strong class="text-[var(--foreground)]">${{T.prep_label}}:</strong> <span class="${{pend ? 'text-[var(--warning)]' : 'text-[var(--success)]'}}">${{pTxt}}</span>`;
+      document.getElementById("f-prep").innerHTML = `<strong class="text-[var(--foreground)]">${{esc(T.prep_label)}}:</strong> <span class="${{pend ? 'text-[var(--warning)]' : 'text-[var(--success)]'}}">${{esc(pTxt)}}</span>`;
       document.getElementById("f-env").textContent = DATA.envSummary;
       const fa = document.getElementById("f-actions"); fa.innerHTML = "";
       [[T.btn_approve_offline, T.prompt_approve_offline], [T.btn_guide, T.prompt_guide]].forEach(([l, pr]) => {{
@@ -1220,7 +1225,7 @@ def _render_antigravity_inline_html(vm: dict[str, Any]) -> str:
         const b = document.createElement("button");
         const dot = s.type === "si" ? "bg-[var(--primary)]" : s.type === "h+si" ? "bg-[var(--chart-2)]" : "bg-[var(--muted-foreground)]";
         b.className = "inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border cursor-pointer transition-colors " + (s.id===segId ? "border-[var(--primary)] bg-[var(--secondary)] text-[var(--foreground)] font-medium" : "border-[var(--border)] bg-[var(--card)]/70 text-[var(--muted-foreground)] hover:text-[var(--foreground)]");
-        b.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${{dot}}"></span><span class="font-mono">${{s.time.split(" ")[0]}}</span><span>${{s.short}}</span>`;
+        b.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${{dot}}"></span><span class="font-mono">${{esc(s.time.split(" ")[0])}}</span><span>${{esc(s.short)}}</span>`;
         b.onclick = () => {{ segId = s.id; renderMap(); }}; pills.appendChild(b);
       }});
       const s = DATA.segments.find(x => x.id === segId) || DATA.segments[0]; if (!s) return;
@@ -1232,7 +1237,7 @@ def _render_antigravity_inline_html(vm: dict[str, Any]) -> str:
       const vs = document.getElementById("ins-vision");
       vs.textContent = s.vision ? `${{T.vision_yes}}${{s.frame ? " · " + s.frame : ""}}` : T.vision_no;
       vs.className = "px-2 py-0.5 rounded-full font-mono border " + (s.vision ? "border-[var(--success)]/50 text-[var(--success)]" : "border-[var(--border)] text-[var(--muted-foreground)]");
-      document.getElementById("ins-tags").innerHTML = (s.tags || []).map(t => `<span class="px-2 py-0.5 rounded-md bg-[var(--secondary)] font-mono">${{t}}</span>`).join("");
+      document.getElementById("ins-tags").innerHTML = (s.tags || []).map(t => `<span class="px-2 py-0.5 rounded-md bg-[var(--secondary)] font-mono">${{esc(t)}}</span>`).join("");
       const ac = document.getElementById("ins-actions"); ac.innerHTML = "";
       if (s.vision) {{
         const b = document.createElement("button");
@@ -1258,7 +1263,7 @@ def _render_antigravity_inline_html(vm: dict[str, Any]) -> str:
         const dot = n.status === "done" ? "bg-[var(--success)]" : n.status === "blocked" ? "bg-[var(--warning)]" : "bg-[var(--muted-foreground)]";
         const br = on ? "border-[var(--primary)] ring-1 ring-[var(--primary)] bg-[var(--secondary)]" : n.status === "blocked" ? "border-[var(--warning)]/70 bg-[var(--warning)]/10" : "border-[var(--border)] bg-[var(--card)]/80 hover:border-[var(--primary)]/60";
         b.className = `min-w-[122px] max-w-[168px] shrink-0 text-left px-2.5 py-2 rounded-xl border backdrop-blur-md cursor-pointer transition-all ${{br}}`;
-        b.innerHTML = `<div class="flex items-center justify-between gap-1"><span class="font-mono uppercase text-[var(--muted-foreground)]">${{n.kind}}</span><span class="w-2 h-2 rounded-full ${{dot}}"></span></div><div class="font-semibold text-[var(--foreground)] truncate mt-0.5">${{n.label}}</div><div class="text-[var(--muted-foreground)] truncate">${{T["st_" + n.status] || n.status}}</div>`;
+        b.innerHTML = `<div class="flex items-center justify-between gap-1"><span class="font-mono uppercase text-[var(--muted-foreground)]">${{esc(n.kind)}}</span><span class="w-2 h-2 rounded-full ${{dot}}"></span></div><div class="font-semibold text-[var(--foreground)] truncate mt-0.5">${{esc(n.label)}}</div><div class="text-[var(--muted-foreground)] truncate">${{esc(T["st_" + n.status] || n.status)}}</div>`;
         b.onclick = () => {{ nodeId = n.id; renderPlan(); }}; row.appendChild(b);
         if (idx < DATA.graphNodes.length - 1) {{
           const a = document.createElement("span"); a.className = "self-center text-[var(--muted-foreground)] shrink-0"; a.textContent = "→"; row.appendChild(a);

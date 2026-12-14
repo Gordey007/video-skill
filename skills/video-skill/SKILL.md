@@ -93,7 +93,7 @@ Never rewrite or copy the extraction script into the workspace. Run [process_vid
 uv run --script "<SKILL_DIR>/scripts/process_video_skill.py" "<SOURCE>" --mode <si|si+h> --goal <build|guide|explain|audit> --ui-lang <ru|en|zh>
 ```
 
-The script automatically probes local tools (`environment`), builds the full chronological `timeline[]` + lazy `previews/*.jpg`, writes `tmp/video-skill/map.html` (0 LLM tokens), and prints `Env`, `Manifest`, `Interactive Map`, and exact `frames/` paths in stdout. If extraction fails or returns 0 `[SI]` frames, read [troubleshooting.md](./references/troubleshooting.md).
+The script automatically probes local tools (`environment`), builds the full chronological `timeline[]` + lazy `previews/*.jpg`, writes `tmp/video-skill/map.html` (0 LLM tokens), and prints `Env`, `Manifest`, `Interactive Map`, and exact `frames/` paths in stdout. If extraction fails (e.g., YouTube bot-check/403) or returns 0 `[SI]` frames, read [troubleshooting.md](./references/troubleshooting.md) — never bypass auth/bot checks silently; ask the user before passing opt-in `--cookies-from-browser <browser>` / `--cookies <cookies.txt>` or a local MP4 path.
 
 ### Phase 2: Primary Analysis, Localized Map Notes & Living Plan
 

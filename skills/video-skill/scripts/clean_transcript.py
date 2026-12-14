@@ -79,7 +79,7 @@ def _collapse_rolling_cues(raw_cues: list[dict[str, Any]]) -> list[dict[str, Any
 
 
 def parse_vtt_or_srt(path: Path) -> list[dict[str, Any]]:
-    raw = path.read_text(encoding="utf-8", errors="ignore")
+    raw = path.read_text(encoding="utf-8-sig", errors="ignore")
     blocks = re.split(r"\r?\n\r?\n+", raw)
     cues: list[dict[str, Any]] = []
 
@@ -124,7 +124,7 @@ def parse_vtt_or_srt(path: Path) -> list[dict[str, Any]]:
 
 
 def parse_json3(path: Path) -> list[dict[str, Any]]:
-    data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+    data = json.loads(path.read_text(encoding="utf-8-sig", errors="ignore"))
     cues: list[dict[str, Any]] = []
     for ev in data.get("events", []):
         segs = ev.get("segs")
@@ -146,7 +146,7 @@ def parse_json3(path: Path) -> list[dict[str, Any]]:
 
 
 def parse_narration_json(path: Path) -> list[dict[str, Any]]:
-    data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+    data = json.loads(path.read_text(encoding="utf-8-sig", errors="ignore"))
     if isinstance(data, dict) and "events" in data:
         return parse_json3(path)
     if not isinstance(data, list):
@@ -226,7 +226,7 @@ def pick_best_subtitle(candidates: list[Path], preferred_langs: list[str]) -> Pa
     if not candidates:
         return None
 
-    def rank(p: Path) -> tuple[int, int, str]:
+    def rank(p: Path) -> tuple[int, int, int, str]:
         name = p.name.lower()
         # Prefer explicit preferred languages in declared order
         lang_score = len(preferred_langs)
@@ -237,9 +237,11 @@ def pick_best_subtitle(candidates: list[Path], preferred_langs: list[str]) -> Pa
             if f".{token}." in name or f".{token}-" in name or name.endswith(f".{token}.vtt"):
                 lang_score = idx
                 break
+        # Prefer clean manual tracks (e.g., video.en.vtt) over rolling auto-captions (video.en-orig.vtt)
+        auto_rank = 1 if ("-orig." in name or "-auto." in name or name.endswith("-orig.vtt")) else 0
         # Prefer .vtt over .srt over .json3 (manual/clean formatting)
         ext_rank = {".vtt": 0, ".srt": 1, ".json3": 2, ".json": 3}.get(p.suffix.lower(), 4)
-        return (lang_score, ext_rank, name)
+        return (lang_score, auto_rank, ext_rank, name)
 
     return sorted(candidates, key=rank)[0]
 
