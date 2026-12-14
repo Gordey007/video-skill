@@ -42,7 +42,10 @@ I18N: dict[str, dict[str, str]] = {
         "btn_preview_show": "Показать кадр",
         "btn_preview_hide": "Скрыть кадр",
         "btn_transcript": "Транскрипт",
-        "copied": "Скопировано для чата ✓",
+        "copied": "Скопировано — вставь в чат (Ctrl+V) ✓",
+        "copy_manual": "Выделено — нажми Ctrl+C и вставь в чат",
+        "copy_btn": "Копировать",
+        "prompt_label": "Промпт",
         "prep_label": "Подготовка",
         "prep_none": "Не требуется ✓",
         "prep_pending": "{n} п. (есть офлайн)",
@@ -97,7 +100,10 @@ I18N: dict[str, dict[str, str]] = {
         "btn_preview_show": "Show frame",
         "btn_preview_hide": "Hide frame",
         "btn_transcript": "Transcript",
-        "copied": "Copied for chat ✓",
+        "copied": "Copied — paste in chat (Ctrl+V) ✓",
+        "copy_manual": "Selected — press Ctrl+C, then paste in chat",
+        "copy_btn": "Copy",
+        "prompt_label": "Prompt",
         "prep_label": "Human Prep",
         "prep_none": "None required ✓",
         "prep_pending": "{n} item(s) · offline ok",
@@ -152,7 +158,10 @@ I18N: dict[str, dict[str, str]] = {
         "btn_preview_show": "查看截图",
         "btn_preview_hide": "收起截图",
         "btn_transcript": "字幕摘录",
-        "copied": "已复制到剪贴板 ✓",
+        "copied": "已复制 — 请在聊天中粘贴 (Ctrl+V) ✓",
+        "copy_manual": "已选中 — 按 Ctrl+C 复制后粘贴到聊天",
+        "copy_btn": "复制",
+        "prompt_label": "提示词",
         "prep_label": "人工准备",
         "prep_none": "无需准备 ✓",
         "prep_pending": "{n} 项（可离线）",
@@ -684,7 +693,19 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
     .two-col {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }}
     .mini-list {{ margin: 0; padding-left: 16px; color: var(--muted); font-size: 12px; display: flex; flex-direction: column; gap: 4px; }}
     .toast {{ color: var(--ok); font-weight: 500; font-size: 12px; opacity: 0; transition: opacity 180ms; }}
+    .toast.warn {{ color: var(--warn); }}
     .toast.show {{ opacity: 1; }}
+    .prompt-bar {{
+      display: flex; align-items: center; gap: 6px; padding-top: 6px;
+    }}
+    .prompt-lbl {{ font-size: 11px; font-family: var(--mono); color: var(--subtle); flex-shrink: 0; }}
+    .prompt-input {{
+      flex: 1; min-width: 0; padding: 5px 9px; border-radius: 8px;
+      border: 1px solid var(--hairline); background: rgba(0, 0, 0, 0.22);
+      color: var(--fg); font-family: var(--mono); font-size: 11.5px; outline: none;
+    }}
+    [data-theme="light"] .prompt-input {{ background: rgba(15, 23, 42, 0.05); }}
+    .prompt-input:focus {{ border-color: var(--si-border); }}
     .footer {{ padding: 12px 18px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 12px; }}
     .hidden {{ display: none !important; }}
   </style>
@@ -739,6 +760,12 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
           <div style="display:flex;flex-wrap:wrap;gap:8px;" id="ins-actions"></div>
           <span class="toast" id="toast-map"></span>
         </div>
+        <div class="prompt-bar hidden" id="prompt-bar-map">
+          <span class="prompt-lbl" id="prompt-lbl-map"></span>
+          <input type="text" readonly class="prompt-input" id="prompt-in-map" aria-label="Prompt for chat" />
+          <button type="button" class="btn btn-sm" id="prompt-copy-map"></button>
+          <button type="button" class="btn btn-sm" id="prompt-close-map" aria-label="Close">×</button>
+        </div>
         <div class="preview-box" id="ins-previews"></div>
         <pre class="transcript-box" id="ins-transcript"></pre>
       </div>
@@ -762,6 +789,12 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
           <div class="row-between" style="padding-top:8px;border-top:1px solid var(--hairline);">
             <div style="display:flex;flex-wrap:wrap;gap:8px;" id="ni-actions"></div>
             <span class="toast" id="toast-plan"></span>
+          </div>
+          <div class="prompt-bar hidden" id="prompt-bar-plan">
+            <span class="prompt-lbl" id="prompt-lbl-plan"></span>
+            <input type="text" readonly class="prompt-input" id="prompt-in-plan" aria-label="Prompt for chat" />
+            <button type="button" class="btn btn-sm" id="prompt-copy-plan"></button>
+            <button type="button" class="btn btn-sm" id="prompt-close-plan" aria-label="Close">×</button>
           </div>
         </div>
         <div class="two-col" id="plan-logs"></div>
@@ -793,13 +826,62 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
     function esc(s) {{
       return String(s ?? "").replace(/[&<>"']/g, c => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}}[c]));
     }}
-    function copyPrompt(text, toastId) {{
-      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).catch(() => {{}});
+    const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || "");
+    const toastTimers = {{}};
+    function keyHint(msg) {{
+      return isMac ? msg.replace(/Ctrl\\+/g, "⌘") : msg;
+    }}
+    function hidePromptBar(scope) {{
+      const bar = document.getElementById("prompt-bar-" + scope);
+      if (bar) bar.classList.add("hidden");
+    }}
+    function showToast(toastId, ok) {{
       const el = document.getElementById(toastId);
       if (!el) return;
-      el.textContent = T.copied;
+      clearTimeout(toastTimers[toastId]);
+      el.textContent = keyHint(ok ? T.copied : T.copy_manual);
+      el.classList.toggle("warn", !ok);
       el.classList.add("show");
-      setTimeout(() => el.classList.remove("show"), 1800);
+      toastTimers[toastId] = setTimeout(() => el.classList.remove("show"), ok ? 2600 : 6000);
+    }}
+    function copyPrompt(text, toastId) {{
+      const scope = toastId === "toast-plan" ? "plan" : "map";
+      const bar = document.getElementById("prompt-bar-" + scope);
+      const inp = document.getElementById("prompt-in-" + scope);
+      if (bar && inp) {{
+        inp.value = text;
+        bar.classList.remove("hidden");
+        inp.focus({{ preventScroll: true }});
+        inp.select();
+        try {{ inp.setSelectionRange(0, text.length); }} catch (_) {{}}
+      }}
+      let legacyOk = false;
+      try {{ legacyOk = document.execCommand("copy") === true; }} catch (_) {{ legacyOk = false; }}
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {{
+        navigator.clipboard.writeText(text).then(
+          () => showToast(toastId, true),
+          () => showToast(toastId, legacyOk)
+        );
+      }} else {{
+        showToast(toastId, legacyOk);
+      }}
+    }}
+    function initPromptBars() {{
+      ["map", "plan"].forEach(scope => {{
+        const lbl = document.getElementById("prompt-lbl-" + scope);
+        const inp = document.getElementById("prompt-in-" + scope);
+        const copyBtn = document.getElementById("prompt-copy-" + scope);
+        const closeBtn = document.getElementById("prompt-close-" + scope);
+        if (lbl) lbl.textContent = T.prompt_label + ":";
+        if (copyBtn) {{
+          copyBtn.textContent = T.copy_btn;
+          copyBtn.onclick = () => inp && copyPrompt(inp.value, "toast-" + scope);
+        }}
+        if (closeBtn) closeBtn.onclick = () => hidePromptBar(scope);
+        if (inp) {{
+          inp.onclick = () => {{ inp.select(); try {{ inp.setSelectionRange(0, inp.value.length); }} catch (_) {{}} }};
+        }}
+      }});
     }}
     function setTab(tab) {{
       activeTab = tab;
@@ -856,7 +938,7 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
         const b = document.createElement("button");
         b.className = "btn btn-sm" + (activeFilter === k ? " active-flt" : "");
         b.textContent = `${{lbl}} (${{counts[k]}})`;
-        b.onclick = () => {{ activeFilter = k; renderMap(); }};
+        b.onclick = () => {{ activeFilter = k; hidePromptBar("map"); renderMap(); }};
         fltEl.appendChild(b);
       }});
 
@@ -872,7 +954,7 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
         b.className = `tl-seg ${{cls}}` + (s.id === activeSegId ? " active" : "") + (activeFilter !== "all" && s.type !== activeFilter ? " dim" : "");
         b.style.width = `${{pct.toFixed(2)}}%`;
         b.title = `[${{s.type.toUpperCase()}}] ${{s.time}} — ${{s.title}}`;
-        b.onclick = () => {{ activeSegId = s.id; showPreview = false; showTranscript = false; renderMap(); }};
+        b.onclick = () => {{ activeSegId = s.id; showPreview = false; showTranscript = false; hidePromptBar("map"); renderMap(); }};
         tl.appendChild(b);
       }});
 
@@ -883,7 +965,7 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
         b.className = "chip" + (s.id === activeSegId ? " active" : "");
         const dotColor = s.type === "si" ? "var(--si)" : s.type === "h+si" ? "var(--hsi)" : "var(--subtle)";
         b.innerHTML = `<span class="dot" style="background:${{dotColor}}"></span><span style="font-family:var(--mono)">${{esc(s.time.split(" ")[0])}}</span><span>${{esc(s.short)}}</span>`;
-        b.onclick = () => {{ activeSegId = s.id; showPreview = false; showTranscript = false; renderMap(); }};
+        b.onclick = () => {{ activeSegId = s.id; showPreview = false; showTranscript = false; hidePromptBar("map"); renderMap(); }};
         pills.appendChild(b);
       }});
 
@@ -973,7 +1055,7 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
           <div style="font-weight:600;font-size:12.5px;color:var(--fg);">${{esc(n.label)}}</div>
           <div style="font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{esc(T["st_" + n.status] || n.status)}}</div>
         `;
-        card.onclick = () => {{ activeNodeId = n.id; renderPlan(); }};
+        card.onclick = () => {{ activeNodeId = n.id; hidePromptBar("plan"); renderPlan(); }};
         row.appendChild(card);
         if (idx < DATA.graphNodes.length - 1) {{
           const arr = document.createElement("div");
@@ -1040,6 +1122,7 @@ def _render_standalone_html(vm: dict[str, Any]) -> str:
       root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
     }};
 
+    initPromptBars();
     renderHeaderAndFooter();
     renderMap();
     renderPlan();
@@ -1055,7 +1138,7 @@ def _render_antigravity_inline_html(vm: dict[str, Any]) -> str:
         "tab_map", "tab_plan", "saved_badge", "filter_all", "filter_si", "filter_h", "filter_hsi",
         "vision_yes", "vision_no", "btn_discuss_text", "btn_peek_frame", "btn_explain_code",
         "btn_edit_step", "btn_discuss_node", "btn_hitl_done", "btn_approve_offline", "btn_guide",
-        "copied", "prep_label", "prep_none", "prep_pending", "prep_done", "empty_plan",
+        "copied", "copy_manual", "copy_btn", "prompt_label", "prep_label", "prep_none", "prep_pending", "prep_done", "empty_plan",
         "st_done", "st_pending", "st_blocked", "st_skipped",
         "prompt_discuss_text", "prompt_peek_frame", "prompt_explain_code",
         "prompt_discuss_node", "prompt_edit_node", "prompt_hitl_done",
@@ -1128,6 +1211,11 @@ def _render_antigravity_inline_html(vm: dict[str, Any]) -> str:
           <div id="ins-actions" class="flex flex-wrap gap-1.5"></div>
           <span id="toast-map" class="text-[var(--success)] font-medium opacity-0 transition-opacity"></span>
         </div>
+        <div id="prompt-bar-map" class="hidden items-center gap-1.5 pt-1">
+          <input id="prompt-in-map" type="text" readonly aria-label="Prompt for chat" class="flex-1 min-w-0 px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--secondary)]/80 text-[var(--foreground)] font-mono text-xs focus:outline-none focus:border-[var(--primary)]" />
+          <button id="prompt-copy-map" type="button" class="px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:border-[var(--primary)] cursor-pointer shrink-0"></button>
+          <button id="prompt-close-map" type="button" class="px-1.5 py-1 rounded-lg text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer shrink-0" aria-label="Close">×</button>
+        </div>
       </div>
     </div>
 
@@ -1146,6 +1234,11 @@ def _render_antigravity_inline_html(vm: dict[str, Any]) -> str:
         <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--card-border)]">
           <div id="ni-actions" class="flex flex-wrap gap-1.5"></div>
           <span id="toast-plan" class="text-[var(--success)] font-medium opacity-0 transition-opacity"></span>
+        </div>
+        <div id="prompt-bar-plan" class="hidden items-center gap-1.5 pt-1">
+          <input id="prompt-in-plan" type="text" readonly aria-label="Prompt for chat" class="flex-1 min-w-0 px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--secondary)]/80 text-[var(--foreground)] font-mono text-xs focus:outline-none focus:border-[var(--primary)]" />
+          <button id="prompt-copy-plan" type="button" class="px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:border-[var(--primary)] cursor-pointer shrink-0"></button>
+          <button id="prompt-close-plan" type="button" class="px-1.5 py-1 rounded-lg text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer shrink-0" aria-label="Close">×</button>
         </div>
       </div>
     </div>
@@ -1167,11 +1260,43 @@ def _render_antigravity_inline_html(vm: dict[str, Any]) -> str:
     let nodeId = (DATA.graphNodes.find(n => n.status === "blocked") || DATA.graphNodes.find(n => n.status === "pending") || DATA.graphNodes[0] || {{}}).id || "";
     const fmt = (s, v) => s.replace(/\\{{(\\w+)\\}}/g, (_, k) => v[k] ?? "");
     const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}}[c]));
+    const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || "");
+    const tTimers = {{}};
+    const keyHint = m => isMac ? m.replace(/Ctrl\\+/g, "⌘") : m;
+    const hideBar = sc => {{ const b = document.getElementById("prompt-bar-" + sc); if (b) {{ b.classList.add("hidden"); b.classList.remove("flex"); }} }};
+    function showSt(tid, ok) {{
+      const el = document.getElementById(tid); if (!el) return;
+      clearTimeout(tTimers[tid]);
+      el.textContent = keyHint(ok ? T.copied : T.copy_manual);
+      el.className = (ok ? "text-[var(--success)]" : "text-[var(--warning)]") + " font-medium transition-opacity";
+      tTimers[tid] = setTimeout(() => el.classList.add("opacity-0"), ok ? 2600 : 6000);
+    }}
     function cp(txt, tid) {{
-      if (navigator.clipboard) navigator.clipboard.writeText(txt).catch(() => {{}});
-      const el = document.getElementById(tid);
-      el.textContent = T.copied; el.classList.remove("opacity-0");
-      setTimeout(() => el.classList.add("opacity-0"), 1700);
+      const sc = tid === "toast-plan" ? "plan" : "map";
+      const bar = document.getElementById("prompt-bar-" + sc);
+      const inp = document.getElementById("prompt-in-" + sc);
+      if (bar && inp) {{
+        inp.value = txt; bar.classList.remove("hidden"); bar.classList.add("flex");
+        inp.focus({{ preventScroll: true }}); inp.select();
+        try {{ inp.setSelectionRange(0, txt.length); }} catch (_) {{}}
+      }}
+      let legacyOk = false;
+      try {{ legacyOk = document.execCommand("copy") === true; }} catch (_) {{ legacyOk = false; }}
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {{
+        navigator.clipboard.writeText(txt).then(() => showSt(tid, true), () => showSt(tid, legacyOk));
+      }} else {{
+        showSt(tid, legacyOk);
+      }}
+    }}
+    function initBars() {{
+      ["map", "plan"].forEach(sc => {{
+        const inp = document.getElementById("prompt-in-" + sc);
+        const cb = document.getElementById("prompt-copy-" + sc);
+        const xb = document.getElementById("prompt-close-" + sc);
+        if (cb) {{ cb.textContent = T.copy_btn; cb.onclick = () => inp && cp(inp.value, "toast-" + sc); }}
+        if (xb) xb.onclick = () => hideBar(sc);
+        if (inp) inp.onclick = () => {{ inp.select(); try {{ inp.setSelectionRange(0, inp.value.length); }} catch (_) {{}} }};
+      }});
     }}
     function setTab(next) {{
       tab = next;
@@ -1205,7 +1330,7 @@ def _render_antigravity_inline_html(vm: dict[str, Any]) -> str:
         if (k !== "all" && !c[k]) return;
         const b = document.createElement("button");
         b.className = "px-2 py-0.5 rounded-lg border cursor-pointer transition-colors " + (flt===k ? "border-[var(--primary)] bg-[var(--secondary)] text-[var(--foreground)] font-medium" : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]");
-        b.textContent = `${{l}} (${{c[k]}})`; b.onclick = () => {{ flt = k; renderMap(); }}; fEl.appendChild(b);
+        b.textContent = `${{l}} (${{c[k]}})`; b.onclick = () => {{ flt = k; hideBar("map"); renderMap(); }}; fEl.appendChild(b);
       }});
       const vis = flt === "all" ? DATA.segments : DATA.segments.filter(s => s.type === flt);
       if (vis.length && !vis.some(s => s.id === segId)) segId = vis[0].id;
@@ -1218,7 +1343,7 @@ def _render_antigravity_inline_html(vm: dict[str, Any]) -> str:
         b.style.width = `${{w.toFixed(2)}}%`;
         b.className = `h-full rounded-lg cursor-pointer transition-all ${{bg}} ${{dim}} ${{on ? "ring-1 ring-[var(--foreground)]" : ""}}`;
         b.title = `[${{s.type.toUpperCase()}}] ${{s.time}} — ${{s.title}}`;
-        b.onclick = () => {{ segId = s.id; renderMap(); }}; tl.appendChild(b);
+        b.onclick = () => {{ segId = s.id; hideBar("map"); renderMap(); }}; tl.appendChild(b);
       }});
       const pills = document.getElementById("pills"); pills.innerHTML = "";
       vis.forEach(s => {{
@@ -1226,7 +1351,7 @@ def _render_antigravity_inline_html(vm: dict[str, Any]) -> str:
         const dot = s.type === "si" ? "bg-[var(--primary)]" : s.type === "h+si" ? "bg-[var(--chart-2)]" : "bg-[var(--muted-foreground)]";
         b.className = "inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border cursor-pointer transition-colors " + (s.id===segId ? "border-[var(--primary)] bg-[var(--secondary)] text-[var(--foreground)] font-medium" : "border-[var(--border)] bg-[var(--card)]/70 text-[var(--muted-foreground)] hover:text-[var(--foreground)]");
         b.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${{dot}}"></span><span class="font-mono">${{esc(s.time.split(" ")[0])}}</span><span>${{esc(s.short)}}</span>`;
-        b.onclick = () => {{ segId = s.id; renderMap(); }}; pills.appendChild(b);
+        b.onclick = () => {{ segId = s.id; hideBar("map"); renderMap(); }}; pills.appendChild(b);
       }});
       const s = DATA.segments.find(x => x.id === segId) || DATA.segments[0]; if (!s) return;
       const bd = document.getElementById("ins-badge"); bd.textContent = `[${{s.type.toUpperCase()}}]`;
@@ -1264,7 +1389,7 @@ def _render_antigravity_inline_html(vm: dict[str, Any]) -> str:
         const br = on ? "border-[var(--primary)] ring-1 ring-[var(--primary)] bg-[var(--secondary)]" : n.status === "blocked" ? "border-[var(--warning)]/70 bg-[var(--warning)]/10" : "border-[var(--border)] bg-[var(--card)]/80 hover:border-[var(--primary)]/60";
         b.className = `min-w-[122px] max-w-[168px] shrink-0 text-left px-2.5 py-2 rounded-xl border backdrop-blur-md cursor-pointer transition-all ${{br}}`;
         b.innerHTML = `<div class="flex items-center justify-between gap-1"><span class="font-mono uppercase text-[var(--muted-foreground)]">${{esc(n.kind)}}</span><span class="w-2 h-2 rounded-full ${{dot}}"></span></div><div class="font-semibold text-[var(--foreground)] truncate mt-0.5">${{esc(n.label)}}</div><div class="text-[var(--muted-foreground)] truncate">${{esc(T["st_" + n.status] || n.status)}}</div>`;
-        b.onclick = () => {{ nodeId = n.id; renderPlan(); }}; row.appendChild(b);
+        b.onclick = () => {{ nodeId = n.id; hideBar("plan"); renderPlan(); }}; row.appendChild(b);
         if (idx < DATA.graphNodes.length - 1) {{
           const a = document.createElement("span"); a.className = "self-center text-[var(--muted-foreground)] shrink-0"; a.textContent = "→"; row.appendChild(a);
         }}
@@ -1287,7 +1412,7 @@ def _render_antigravity_inline_html(vm: dict[str, Any]) -> str:
     }}
     document.getElementById("tab-map").onclick = () => setTab("map");
     document.getElementById("tab-plan").onclick = () => setTab("plan");
-    renderChrome(); renderMap(); renderPlan(); setTab("map");
+    initBars(); renderChrome(); renderMap(); renderPlan(); setTab("map");
   </script>
 </body>
 </html>

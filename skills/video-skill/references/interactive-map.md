@@ -48,7 +48,7 @@ Write a tiny JSON file (~200–350 tokens) in the user's language right before o
 
 ## 3. Handling Click-Copied Chat Prompts from the Map
 
-Each segment and Live Plan Graph node offers 1-click Copy-Prompt actions:
+Each segment and Live Plan Graph node offers 1-click prompt actions (static `<agent-embed>` / `map.html` widgets cannot auto-post messages to chat — clicking a button tries clipboard copy with synchronous `execCommand("copy")` fallback and opens an auto-selected inline Prompt Bar so the user can paste with `Ctrl+V` or press `Ctrl+C` -> `Ctrl+V` even in strict iframe sandboxes):
 - **«Discuss by text (0 vision)»**: Answer (or delegate to `video-skill-tutor` on `flash`) using ONLY `manifest.json -> timeline[].transcript_excerpt` and project code — do NOT open `previews/h_*.jpg`.
 - **«Inspect 1 frame (`previews/h_XXXXs.jpg`)»**: Open **only** that single requested preview JPEG (or delegate to `video-skill-tutor` with that exact path) and explain the visual diagram.
 - **«Revise step» / «Discuss node» / «Done, resume»**: Update `tmp/video-skill/plan.md` checkboxes, `## Plan Amendments`, and `## Execution Log` — `PostToolUse` refreshes the Live Plan Graph automatically.
