@@ -35,6 +35,14 @@ git clone https://github.com/Gordey007/video-skill.git "$env:USERPROFILE\.gemini
 
 The plugin loads automatically on the next turn.
 
+> **Tip — Enable only when needed (recommended for global installs):**
+> While enabled globally, Antigravity executes the plugin's synchronous lifecycle hooks (`PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) on every model call and file read/write across all workspaces, and injects its always-on `rules/AGENTS.md` plus the 3 skill and 3 subagent descriptions into every conversation's system prompt (~1.4k tokens total — Antigravity and the Agent Skills standard load full `SKILL.md` bodies on demand, but skill/subagent metadata and always-on rules are still loaded upfront).
+>
+> Keeping `video-skill` **disabled** between Video Skill runs eliminates both the background hook overhead and the prompt-token cost while preserving your cached media and `feedback/` history. Toggle it live (no restart needed):
+> - **Antigravity App:** **Customizations → Installed → `video-skill`** (toggle off/on)
+> - **Antigravity CLI:** `/plugin disable video-skill` / `/plugin enable video-skill` (or shell: `agy plugin disable video-skill` / `agy plugin enable video-skill`)
+> - **Project-only alternative:** Clone into `.agents/plugins/video-skill` inside a single workspace instead of `~/.gemini/config/plugins/` so it loads only in that project.
+
 ### Option 2 — Universal Skills (Claude Code, Kimi Code, Cursor, Codex & More)
 
 ```bash
@@ -120,6 +128,8 @@ Lightweight stdlib-only (<40ms, silent outside Video Skill runs) guardrails when
 - **`PreToolUse` (Approval & HITL Gate)**: Prompts confirmation (`ask`) on project file writes outside `tmp/video-skill/` while `status` is `extracted`, `awaiting_approval`, or `blocked_hitl`.
 - **`PostToolUse` (State, Trace-ID & Live-Map Auto-Sync)**: Auto-stamps Antigravity `conversation_id` / `transcript_path` into `state.json`, transitions `extracted -> awaiting_approval` on `plan.md`, and auto-refreshes `tmp/video-skill/map.html` whenever `plan.md` or `map_notes.json` changes.
 - **`PreInvocation` & `Stop`**: Tracks `awaiting_approval -> executing <-> blocked_hitl -> completed` automatically on user approval/follow-up replies, counts HITL pauses, and ensures `plan.md` is drafted before stopping.
+
+> **Tip:** Because Antigravity runs enabled plugin hooks synchronously across all workspaces (including `PreInvocation` before every model call and `PreToolUse`/`PostToolUse` on file reads/writes), disable `video-skill` when you aren't working on a Video Skill tutorial (see [Option 1](#option-1--full-antigravity-plugin-recommended-for-antigravity)) to avoid unnecessary hook invocations and ~1.4k tokens/session of always-on rules and metadata.
 
 ## Repository Layout
 
