@@ -9,7 +9,10 @@ The tutorial author already explored the website/app and encoded the exact deter
 1. Transcribe the `AGENT REPLAY` block from `frames/si_*.png` into `tmp/video-skill/recipes/<slug>.yaml`.
 2. In **`--goal explain`** (or `--audit-only`): never run replay scripts; summarize the steps and show the recipe as reference.
 3. In **`--goal build`** or **`--goal guide`**: wait for the **Phase 3 Approval Gate** first (confirm with the user before opening a browser or automating a desktop app!), then execute the recipe in **1 CLI call** via the bundled PEP-723 runners (or delegate to the viewer's already-configured `@playwright/mcp` / `Windows-MCP` if preferred).
-4. **Fast HITL Rule**: Whenever a runner returns `"status": "hitl"` (CAPTCHA, login, 2FA, `Allow` popup, missing variable, or UI layout changed), **never retry blindly or loop for minutes** — run `hooks_guard.py pause`, show the user the crisp numbered Human Action Request (plus the saved screenshot/grid if helpful), wait for *"done / готово"*, and resume via `--start-step <resume_step>`.
+4. **Fast HITL & Lazy Step-Preview Fallback**:
+   - Multi-step visual `[SI]` setup slides cycle through step-by-step screenshots on the left while keeping the right `AGENT REPLAY` YAML static. `process_video_skill.py` collapses the entire slide into **1** primary `frames/si_XXXXs.png` (1× vision tokens) and saves each distinct left-side screenshot as a lazy JPEG (`tmp/video-skill/previews/si_XXXXs_step01.jpg`, ..., listed under `step_previews[]` in `manifest.json`).
+   - **Run the recipe first** without opening `step_previews[]`. Only if a runner returns `selector_mismatch` or `control_not_found` (e.g. UI changed), lazily inspect the specific step's `previews/si_XXXXs_stepNN.jpg` to orient quickly or show the user what screen to look for.
+   - Whenever a runner returns `"status": "hitl"` (CAPTCHA, login, 2FA, `Allow` popup, missing variable, or UI layout changed), **never retry blindly or loop for minutes** — run `hooks_guard.py pause`, show the user the crisp numbered Human Action Request (plus the saved screenshot/grid if helpful), wait for *"done / готово"*, and resume via `--start-step <resume_step>`.
 
 ---
 

@@ -442,6 +442,133 @@ def _classify_samples(
     return "brightness_fallback"
 
 
+def _visual_si_pane_slices(mask_or_thumb: Any) -> tuple[Any, Any, Any]:
+    """Split a content ROI (y in 8.5..85.5%, x in 6..96%) into (title_strip, left_media, right_recipe)."""
+    h, w = mask_or_thumb.shape[:2]
+    row_body = max(1, int(round(h * 0.14)))
+    col_left = max(1, int(round(w * 0.50)))
+    col_right = min(w - 1, int(round(w * 0.55)))
+    return (
+        mask_or_thumb[:row_body, :],
+        mask_or_thumb[row_body:, :col_left],
+        mask_or_thumb[row_body:, col_right:],
+    )
+
+
+def _is_visual_si_split_layout(np: Any, sample: SampledMeta) -> bool:
+    """Detect split visual [SI] setup slides (left GUI screenshot + right AGENT REPLAY recipe)."""
+    if sample.frame_type != "si" or sample.border_dark_ratio < 0.85:
+        return False
+    _, left_thumb, _ = _visual_si_pane_slices(sample.content_thumb)
+    _, _, right_mask = _visual_si_pane_slices(sample.text_mask)
+    if int(np.sum(right_mask > 0)) < 180:
+        return False
+    # Pure-code [SI] cards have #0B1016/#101722 dark backgrounds (gray <= 14) with thin font strokes (<13% >14);
+    # even dark-mode GUI screenshots (Twitch Dev ~0.23, OBS ~0.66, Steam/VTS ~0.70+) fill >=18% >14.
+    left_media_ratio = float(np.mean(left_thumb > 14))
+    return left_media_ratio >= 0.18
+
+
+def _is_visual_si_carousel_same(
+    np: Any,
+    a: SampledMeta,
+    b: SampledMeta,
+    si_iou_diff: float,
+) -> bool:
+    """Return True when two visual [SI] frames share the exact same title & right-side AGENT REPLAY recipe
+    (even when the left-side screenshot cycles across step-by-step images)."""
+    if not (_is_visual_si_split_layout(np, a) and _is_visual_si_split_layout(np, b)):
+        return False
+    title_a, _, right_a = _visual_si_pane_slices(a.text_mask)
+    title_b, _, right_b = _visual_si_pane_slices(b.text_mask)
+
+    r_union = int(np.sum((right_a | right_b) > 0))
+    if r_union < 180:
+        return False
+    r_xor = int(np.sum((right_a ^ right_b) > 0))
+    if (r_xor / r_union) >= si_iou_diff:
+        return False
+
+    t_union = int(np.sum((title_a | title_b) > 0))
+    if t_union >= 40:
+        t_xor = int(np.sum((title_a ^ title_b) > 0))
+        if (t_xor / t_union) >= max(si_iou_diff, 0.16):
+            return False
+    return True
+
+
+def _left_pane_diff(cv2: Any, np: Any, a: SampledMeta, b: SampledMeta) -> tuple[float, float, float]:
+    """Return (mean_absdiff, ratio_of_pixels_changed_ge_22, left_text_mask_jaccard_diff) on left pane."""
+    _, la, _ = _visual_si_pane_slices(a.content_thumb)
+    _, lb, _ = _visual_si_pane_slices(b.content_thumb)
+    ad = cv2.absdiff(la, lb)
+    _, ma, _ = _visual_si_pane_slices(a.text_mask)
+    _, mb, _ = _visual_si_pane_slices(b.text_mask)
+    u = int(np.sum((ma | mb) > 0))
+    j = (int(np.sum((ma ^ mb) > 0)) / u) if u > 0 else 0.0
+    return float(np.mean(ad)), float(np.mean(ad >= 22)), j
+
+
+def _extract_si_step_previews(
+    cv2: Any,
+    np: Any,
+    cap: Any,
+    seg: list[SampledMeta],
+    best: SampledMeta,
+    previews_dir: Path,
+) -> list[str]:
+    """For a multi-step visual [SI] carousel segment whose right recipe stayed static, save 1 lazy JPEG
+    per distinct left-side screenshot step (0 extra vision tokens by default; fallback if replay fails)."""
+    if len(seg) < 3 or not _is_visual_si_split_layout(np, best):
+        return []
+
+    def _is_step_change(mean_d: float, chg_r: float, mask_j: float) -> bool:
+        # Require actual structural/spatial change on the left pane (mask_j >= 0.025) so pure-code
+        # [SI] card opacity focus pulses (0.62 <-> 1.0, where mask_j ~ 0.005) never emit false steps.
+        if mask_j < 0.025:
+            return False
+        return mean_d >= 2.5 or chg_r >= 0.0045
+
+    # Skip 1-sample mid-crossfade blend frames between two distinct settled screenshots
+    settled: list[SampledMeta] = []
+    for idx, s in enumerate(seg):
+        if 0 < idx < len(seg) - 1:
+            d_prev, c_prev, j_prev = _left_pane_diff(cv2, np, seg[idx - 1], s)
+            d_next, c_next, j_next = _left_pane_diff(cv2, np, s, seg[idx + 1])
+            d_span, _, _ = _left_pane_diff(cv2, np, seg[idx - 1], seg[idx + 1])
+            is_diff_both = _is_step_change(d_prev, c_prev, j_prev) and _is_step_change(d_next, c_next, j_next)
+            if is_diff_both and d_span > 1.0 and (d_prev + d_next) <= (d_span * 1.28):
+                continue
+        settled.append(s)
+
+    if len(settled) < 2:
+        return []
+
+    sub_clusters: list[list[SampledMeta]] = [[settled[0]]]
+    for s in settled[1:]:
+        mean_d, chg_r, mask_j = _left_pane_diff(cv2, np, sub_clusters[-1][-1], s)
+        if _is_step_change(mean_d, chg_r, mask_j):
+            sub_clusters.append([s])
+        else:
+            sub_clusters[-1].append(s)
+
+    if len(sub_clusters) < 2:
+        return []
+
+    out_paths: list[str] = []
+    for step_num, cluster in enumerate(sub_clusters, start=1):
+        # Pick the most settled sample (latter half of the sub-step, post-crossfade)
+        pick = cluster[len(cluster) // 2]
+        cap.set(cv2.CAP_PROP_POS_FRAMES, pick.frame_idx)
+        ok, frame = cap.read()
+        if not ok:
+            continue
+        pfile = previews_dir / f"si_{best.timestamp_sec:04d}s_step{step_num:02d}.jpg"
+        _save_preview_jpeg(cv2, frame, pfile, max_width=1280, quality=85)
+        out_paths.append(pfile.as_posix())
+    return out_paths
+
+
 def _frames_are_same_slide(
     cv2: Any,
     np: Any,
@@ -454,6 +581,12 @@ def _frames_are_same_slide(
         return False
 
     if a.frame_type == "si":
+        # Multi-step visual [SI] setup carousel: if right-side AGENT REPLAY recipe + slide title
+        # stay identical while the left screenshot steps through clicks, keep as ONE [SI] segment
+        # (individual step screenshots are saved as lazy previews/si_*_stepNN.jpg at 0 vision cost).
+        if _is_visual_si_carousel_same(np, a, b, si_iou_diff):
+            return True
+
         union = int(np.sum((a.text_mask | b.text_mask) > 0))
         if union == 0:
             return True
@@ -626,8 +759,6 @@ def _build_full_timeline(
     previews_dir = out_dir / "previews"
     if save_previews:
         previews_dir.mkdir(parents=True, exist_ok=True)
-        for old in previews_dir.glob("*.jpg"):
-            old.unlink(missing_ok=True)
 
     # Index already-saved Vision frames by type & interval
     si_entries = [f for f in saved_frames if f["type"] == "si"]
@@ -636,6 +767,7 @@ def _build_full_timeline(
     # Add every saved [SI] frame as an exact timeline entry
     for fr in si_entries:
         title, summary = _auto_title_and_summary("si", fr["start_sec"], fr["end_sec"], fr["transcript_excerpt"])
+        step_previews = list(fr.get("step_previews") or [])
         timeline_raw.append(
             {
                 "type": "si",
@@ -643,7 +775,8 @@ def _build_full_timeline(
                 "end_sec": fr["end_sec"],
                 "vision_inspected": True,
                 "frame": fr["file"],
-                "previews": [fr["file"]],
+                "previews": [fr["file"], *step_previews],
+                "step_previews": step_previews,
                 "auto_title": title,
                 "auto_summary": summary,
                 "transcript_excerpt": fr["transcript_excerpt"],
@@ -749,6 +882,11 @@ def extract_keyframes(
     frames_dir.mkdir(parents=True, exist_ok=True)
     for existing in frames_dir.glob("*.png"):
         existing.unlink()
+    previews_dir = out_dir / "previews"
+    if save_previews:
+        previews_dir.mkdir(parents=True, exist_ok=True)
+        for old in previews_dir.glob("*.jpg"):
+            old.unlink(missing_ok=True)
 
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
@@ -856,6 +994,10 @@ def extract_keyframes(
             end_sec = seg[-1].timestamp_sec
             excerpt = slice_transcript(cues, start_sec, end_sec, pad_sec=2.0)
 
+            step_previews: list[str] = []
+            if save_previews and best.frame_type == "si":
+                step_previews = _extract_si_step_previews(cv2, np, cap, seg, best, previews_dir)
+
             saved_frames.append(
                 {
                     "file": filepath.as_posix(),
@@ -868,6 +1010,7 @@ def extract_keyframes(
                     "brightness": round(best.mean_brightness, 2),
                     "dark_ratio": round(best.dark_ratio, 3),
                     "purple_badge_ratio": round(best.purple_ratio, 4),
+                    "step_previews": step_previews,
                     "transcript_excerpt": excerpt,
                 }
             )
@@ -892,6 +1035,7 @@ def extract_keyframes(
     saved_hsi = sum(1 for f in saved_frames if f["type"] == "h+si")
     saved_total = len(saved_frames)
     saved_previews = sum(len(item["previews"]) for item in timeline if not item["vision_inspected"])
+    saved_step_previews = sum(len(f.get("step_previews") or []) for f in saved_frames)
     reduction_pct = (
         round((1.0 - (saved_total / sampled_total)) * 100.0, 1) if sampled_total > 0 else 0.0
     )
@@ -921,6 +1065,7 @@ def extract_keyframes(
             "saved_total_frames": saved_total,
             "timeline_segments_total": len(timeline),
             "lazy_preview_files": saved_previews,
+            "lazy_step_previews": saved_step_previews,
             "token_reduction_percent": reduction_pct,
         },
         "frames": saved_frames,
@@ -1176,7 +1321,8 @@ def main() -> None:
     print(f"Skipped blank / [H] / [H+SI]: {s['skipped_blank_frames']} / {s['skipped_human_frames']} / {s['skipped_hybrid_frames']}")
     print(f"Skipped duplicates: {s['skipped_duplicate_frames']}")
     print(f"Saved [SI] / [H] / [H+SI]: {s['saved_si_frames']} / {s['saved_h_frames']} / {s['saved_hsi_frames']} (total: {s['saved_total_frames']})")
-    print(f"Full timeline chapters: {s['timeline_segments_total']} (lazy [H] previews: {s['lazy_preview_files']}, DO NOT auto-read)")
+    step_hint = f", lazy [SI] step previews: {s.get('lazy_step_previews', 0)}" if s.get("lazy_step_previews") else ""
+    print(f"Full timeline chapters: {s['timeline_segments_total']} (lazy [H] previews: {s['lazy_preview_files']}{step_hint}, DO NOT auto-read)")
     print(f"Token/frame reduction: {s['token_reduction_percent']}%")
     print(f"Manifest: {manifest_path.as_posix()}")
     if not args.no_map and map_path.exists():
@@ -1184,7 +1330,9 @@ def main() -> None:
     if manifest["frames"]:
         print("Extracted frames (read in parallel with manifest.json):")
         for fr in manifest["frames"]:
-            print(f"  - {fr['file']} [{fr['type']}, {fr['start_sec']}s-{fr['end_sec']}s]")
+            sp = fr.get("step_previews") or []
+            sp_note = f" (lazy step previews: {len(sp)} in previews/, open ONLY if replay fails)" if sp else ""
+            print(f"  - {fr['file']} [{fr['type']}, {fr['start_sec']}s-{fr['end_sec']}s]{sp_note}")
 
 
 if __name__ == "__main__":

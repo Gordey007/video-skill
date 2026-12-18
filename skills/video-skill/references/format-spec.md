@@ -28,7 +28,7 @@ Naive brightness-only filtering (`mean_gray <= 100`) misclassifies dark cinemati
    - Scans all 1 FPS samples and checks whether any frame exhibits the signature `#8B3DFF` purple badge in the top-right badge ROI (`HSV H ∈ [118, 152], S ≥ 65, V ≥ 65`, covering `≥ 1.2%` of the ROI).
    - If detected (`classifier_used: "badge"`):
      - `mean_brightness < 3.5` → `blank` (skipped)
-     - Compact purple `[SI]` badge (`aspect w/h < 2.65`) + either dark matte canvas (`mean_brightness ≤ 48` and `dark_ratio(gray ≤ 32) ≥ 0.72`) OR visual `[SI]` screenshot+recipe slide (`badge_white_ratio < 0.045` and `mean_brightness ≤ 155`) → **`si`**
+     - Compact purple `[SI]` badge (`aspect w/h < 2.65`) + either dark matte canvas (`mean_brightness ≤ 48` and `dark_ratio(gray ≤ 32) ≥ 0.72`) OR visual `[SI]` screenshot+recipe slide (`border_dark_ratio ≥ 0.85`, `badge_white_ratio < 0.02`, and `mean_brightness ≤ 155`) → **`si`**
      - Wide purple `[H+SI]` badge (`aspect w/h ≥ 2.65`) OR bright/titanium canvas with white badge text → **`h+si`**
      - No purple badge → **`h`** (even when the frame itself is dark!)
    - If **zero** frames in the entire video have a purple badge (`classifier_used: "brightness_fallback"`):
@@ -46,6 +46,8 @@ Naive brightness-only filtering (`mean_gray <= 100`) misclassifies dark cinemati
   - Opacity focus shift on identical code → `0.007 – 0.015` (**deduplicated!**)
   - 1-line edit or new code slide → `0.10 – 0.95` (**kept!**)
   - Tunable via `--si-diff` (default `0.08`).
+- **Multi-step Visual `[SI]` Carousels (Right-Pane Recipe Dedupe + Lazy `step_previews`)**:
+  - When a visual `[SI]` setup slide cycles through step-by-step screenshots on the left (`x ∈ [0%, 50%]`, `left_media_ratio > 14 ≥ 0.18`) while keeping the title strip and right-side `AGENT REPLAY` (`si-replay/v1`) YAML static (`right_jaccard_diff < --si-diff`), `process_video_skill.py` collapses the entire multi-step sequence into **1** primary `frames/si_XXXXs.png` (1× vision tokens) and saves each distinct settled left screenshot (`left_mask_jaccard ≥ 0.025` and `mean_diff ≥ 2.5` or `changed_px ≥ 0.0045`) as a lazy JPEG (`previews/si_XXXXs_stepNN.jpg`, listed under `step_previews[]` — **0 vision tokens** unless opened on demand if replay fails).
 
 ### Best-Frame Selection Inside Each Segment
 
