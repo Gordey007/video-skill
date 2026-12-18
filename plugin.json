@@ -1,8 +1,8 @@
 {
   "name": "video-skill",
   "displayName": "Video Skill",
-  "version": "0.4.2",
-  "description": "Build, co-build, explain, or audit dual-layer [SI]/[H] Video Skill tutorials with ~98% vision-token reduction, Apple-glass Interactive Video Map & Live Plan Graph, HITL hooks, flash-tiered subagents, and a modular self-improving feedback & safe plugin evolution loop.",
+  "version": "0.5.0",
+  "description": "Build, co-build, explain, or audit dual-layer [SI]/[H] Video Skill tutorials with ~98% vision-token reduction, visual [SI] AGENT REPLAY extraction (deterministic Patchright web & Windows UIA/WinRT-OCR desktop replay with fast CAPTCHA/auth HITL), Apple-glass Interactive Video Map & Live Plan Graph, HITL hooks, and flash-tiered subagents.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Analyze this Video Skill in -si mode, show the interactive map & human prep, and build it: <youtube-url>",

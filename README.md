@@ -1,9 +1,9 @@
 # Video Skill
 
-An open **Agent Skill Suite & Antigravity Plugin** for building, co-building, explaining, and auditing dual-layer **`[SI]` / `[H]` Video Skill** tutorials (YouTube/Bilibili URLs or local MP4/MKV/WebM renders) with **~98% vision-token reduction**, a deterministic **Apple-glass Interactive Video Map & Live Plan Graph**, upfront human-prerequisite analysis, mid-run HITL pause/resume, flash-tiered subagents, and a **self-improving retrospective & safe plugin evolution loop**.
+An open **Agent Skill Suite & Antigravity Plugin (`v0.5.0`)** for building, co-building, explaining, and auditing dual-layer **`[SI]` / `[H]` Video Skill** tutorials (YouTube/Bilibili URLs or local MP4/MKV/WebM renders) with **~98% vision-token reduction**, **visual `[SI]` `AGENT REPLAY` (`si-replay/v1`) deterministic web & Windows desktop execution** (Patchright + native Windows UIA / WinRT OCR + fast CAPTCHA/auth HITL), a deterministic **Apple-glass Interactive Video Map & Live Plan Graph**, upfront human-prerequisite analysis, mid-run HITL pause/resume, flash-tiered subagents, and a **self-improving retrospective & safe plugin evolution loop**.
 
-- **Flagship Full Plugin**: **Antigravity** (adds inline `<agent-embed>` interactive Video Map & Live Plan Graph, deterministic lifecycle hooks, automatic `PostToolUse` map syncing, lazy `[H]` preview guard, `$PLUGIN_DATA` media cache, 3 specialized subagents, and deep session tracing via `transcript.jsonl` + read-only SQLite `.db` probing).
-- **Universal Agent Skills**: Works out of the box in **Claude Code**, **Kimi Code**, **Cursor**, **Codex**, **Gemini CLI**, **Windsurf**, and any agent supporting [Agent Skills](https://skills.sh) via `npx skills add Gordey007/video-skill` (installing all 3 modular skills with cross-agent workspace artifact fallback for feedback metrics).
+- **Flagship Full Plugin**: **Antigravity** (verified end-to-end across `build`, `guide`, and `explain` modes; adds inline `<agent-embed>` interactive Video Map & Live Plan Graph, deterministic lifecycle hooks, automatic `PostToolUse` map syncing, lazy `[H]` preview guard, `$PLUGIN_DATA` media cache, 3 specialized subagents, and deep session tracing via `transcript.jsonl` + read-only SQLite `.db` probing).
+- **Universal Agent Skills**: Bundled skills and PEP-723 `uv run --script` runners (`process_video_skill.py`, `web_replay.py`, `desktop_replay.py`, `render_map.py`) are portable to **Claude Code**, **Kimi Code**, **Cursor**, **Codex**, **Gemini CLI**, **Windsurf**, and any agent supporting [Agent Skills](https://skills.sh) via `npx skills add Gordey007/video-skill` *(note: currently E2E/A-B verified primarily on Antigravity)*.
 
 ## Installation
 
@@ -11,7 +11,8 @@ An open **Agent Skill Suite & Antigravity Plugin** for building, co-building, ex
 | :--- | :---: | :---: |
 | Works in Claude Code, Kimi Code, Cursor, Codex, Antigravity, etc. | Yes | Antigravity |
 | 3 Modular Skills (`video-skill`, `video-skill-feedback`, `video-skill-evolve`) | Yes | Yes |
-| OpenCV `[SI]`/`[H]`/`[H+SI]` extractor + full `timeline[]` + lazy `[H]` previews | Yes | Yes |
+| OpenCV `[SI]`/`[H]`/`[H+SI]` extractor + visual `[SI]` border-matte guard + full `timeline[]` + lazy `[H]` previews | Yes | Yes |
+| Deterministic `AGENT REPLAY` (`si-replay/v1`) runners (`web_replay.py` Patchright + `desktop_replay.py` UIA/WinRT OCR) | Yes (`uv run --script`) | Yes (`uv run --script`) |
 | Deterministic Apple-glass `map.html` (Video Map + Live Plan Graph, 0 LLM tokens) | Yes (browser) | Yes (browser + **inline `<agent-embed>`**) |
 | Primary Human Prep analysis, living `plan.md`, HITL & adaptive teaching | Yes | Yes |
 | Hard hooks (`hooks.json`: raw-video block, lazy-preview guard, HITL gate, auto-map & trace-ID stamping) | Prompt-enforced | **Hook-enforced** |
@@ -80,7 +81,28 @@ Two orthogonal axes let you combine **what frames to Vision-inspect (`-si` / `-s
 - **Debrief & Safely Evolve (`video-skill-evolve`)** — review open feedback, get tailored tips, upgrade the plugin with backup + version bump, or draft an upstream GitHub Issue:
   > Process open feedback with `video-skill-evolve`
 
-## Self-Improving Feedback & Safe Evolution (`v0.4.0`)
+## Deterministic Visual `[SI]` Replay (`v0.5.0` — Teacher → Student)
+
+When a Video Skill tutorial includes **visual `[SI]` setup slides** (annotated real GUI/web screenshots paired with an `AGENT REPLAY` `si-replay/v1` YAML block), the student agent no longer wastes turns or tokens guessing clicks across websites or desktop apps:
+
+1. **Zero-Friction Extraction**: `process_video_skill.py` validates both the compact purple `[SI]` pill and the outer `#06090D` matte safe-area border (`border_dark_ratio >= 0.85`), capturing visual `[SI]` screenshot+recipe slides with **0 false positives** on `[H+SI]` titanium or dark cinema clips (~98% frame reduction).
+2. **1-Command Web Replay (`scripts/web_replay.py`)**: PEP-723 (`patchright` + `pyyaml`) launches the viewer's already-installed **Chrome/Edge** with a persistent profile (`tmp/video-skill/browser-profile`), supports Playwright `role=` / `text=` / CSS selectors + fallbacks + `${VAR}`/`<VAR>`, and **never bypasses auth/CAPTCHAs** — it immediately detects Cloudflare Turnstile, reCAPTCHA, hCaptcha, Arkose, and unexpected OAuth/login redirects, saves `tmp/video-skill/replay-hitl.png`, and returns `status: "hitl"` with `resume_step`.
+3. **1-Command Desktop Replay (`scripts/desktop_replay.py`, 6.9 MB deps — zero heavy ML/YOLO)**:
+   - **Tier 0 (`config_json`)**: idempotent JSON patching with UTF-8 BOM support and automatic timestamped `.bak` backups (0 GUI clicks, cross-OS).
+   - **Tier 1 (Windows UIA)**: native `.NET UIAutomationClient` targeting only target-app HWNDs via Win32 `EnumWindows` + `FromHandle` (popups/menus scanned first, `automation_id` → `role` + multi-language `name[]` with `rel_xy` proximity tie-breaker → `menu_index`).
+   - **Tier 2 (Unity / DirectX — WinRT OCR + `maximize` + `rel_xy`)**: built-in offline `Windows.Media.Ocr` + normalized coordinates when no UIA tree exists (e.g. VTube Studio).
+   - **Tier 3 (Fast HITL + `A1..H6` Grid)**: saves an annotated coordinate-grid PNG (`tmp/video-skill/desktop-hitl-grid.png`) and hands off immediately to the human instead of looping. Hard-blocks terminals (`cmd`, `powershell`, `pwsh`, `WindowsTerminal`), UAC, `regedit`, `Win`-chords, and `Ctrl+Alt+Del`; physical `Escape` aborts immediately.
+
+```bash
+# Validate extracted recipes before Phase 4 execution
+uv run --script skills/video-skill/scripts/web_replay.py tmp/video-skill/recipes/vtube-studio-steam.yaml --dry-run
+uv run --script skills/video-skill/scripts/desktop_replay.py tmp/video-skill/recipes/obs-websocket-setup.yaml --dry-run
+
+# Resume from step N after human finishes login / 2FA / CAPTCHA / Allow
+uv run --script skills/video-skill/scripts/web_replay.py tmp/video-skill/recipes/twitch-dev-register-app.yaml --var APP_NAME=my_bot --start-step 2
+```
+
+## Self-Improving Feedback & Safe Evolution (`v0.4.0+`)
 
 Every retrospective is stored locally (and **gitignored** so personal paths or traces are never pushed) under:
 
@@ -107,7 +129,8 @@ Every retrospective is stored locally (and **gitignored** so personal paths or t
 
 | Optimization | How It Works | Impact |
 | :--- | :--- | :--- |
-| **Dual-signal `[SI]`/`[H]`/`[H+SI]` + IoU dedupe** | `#8B3DFF` badge + dark-matte check + foreground text-mask Jaccard diff (`1 - IoU`) | **~98% fewer Vision frames** (e.g., 241 → 4 PNGs, 0 false positives) |
+| **Dual-signal `[SI]`/`[H]`/`[H+SI]` + outer-matte guard + IoU dedupe** | `#8B3DFF` badge + outer `#06090D` border matte (`>= 0.85`) + text-mask Jaccard diff (`1 - IoU`) + visual slide `absdiff` | **~98% fewer Vision frames** (0 false positives on `[H+SI]`/cinema, preserves all visual `[SI]` setup slides) |
+| **Deterministic `AGENT REPLAY` (`web_replay.py` / `desktop_replay.py`)** | Transcribes `si-replay/v1` YAML from visual `[SI]` slides into `tmp/video-skill/recipes/` and executes via Patchright / Windows UIA / WinRT OCR | **1 CLI call per setup** instead of multi-turn LLM guessing; instant HITL on CAPTCHA/2FA/Allow |
 | **Lazy `[H]` timeline previews (`previews/*.jpg`)** | Indexes all `[H]` chapters by free transcript + saves 1–2 lightweight JPEGs on disk; hooks block auto-reading in `-si` | **Full video map at 0 extra Vision tokens**; inspect 1 specific `[H]` frame only on click/request |
 | **Deterministic map & feedback scripts** | Pure-stdlib `render_map.py` & `feedback_engine.py` build HTML maps and crunch multi-hundred-KB traces locally | **0 LLM tokens** for standalone `map.html` and raw trace parsing |
 | **H.264 `avc1` preference + JS runtime + media cache** | Prefers H.264 over AV1 in `yt-dlp`, auto-detects `deno`/`node`/`bun`, caches URL downloads in `$PLUGIN_DATA` | **~5.2× faster OpenCV decode**; instant repeat runs |
@@ -139,12 +162,15 @@ video-skill/
 │   ├── video-skill/                       # Skill 1: Execute, co-build, explain & audit Video Skills
 │   │   ├── SKILL.md
 │   │   ├── scripts/
-│   │   │   ├── process_video_skill.py     # Schema v3 OpenCV + yt-dlp extractor, timeline, previews, preflight
+│   │   │   ├── process_video_skill.py     # Schema v3 OpenCV + yt-dlp extractor, visual [SI] matte guard, timeline, previews, preflight
+│   │   │   ├── web_replay.py              # PEP-723 deterministic Patchright web replay over system Chrome/Edge + CAPTCHA/auth HITL
+│   │   │   ├── desktop_replay.py          # PEP-723 deterministic desktop replay (Config JSON -> Windows UIA -> WinRT OCR -> HITL grid)
 │   │   │   ├── render_map.py              # Deterministic Apple-glass Video Map & Live Plan Graph renderer
 │   │   │   ├── clean_transcript.py        # VTT / SRT / JSON3 / narration.json cleaner
 │   │   │   ├── hooks_guard.py             # Stdlib-only lifecycle hooks, HITL state, trace-ID & auto-map sync
 │   │   │   └── feedback_engine.py         # Stdlib-only trace analyzer, status tracker, backup/rollback, verify & issue-draft
 │   │   ├── references/
+│   │   │   ├── replay-runners.md          # si-replay/v1 YAML schema, web_replay.py & desktop_replay.py + MCP interop guide
 │   │   │   ├── interactive-map.md         # map_notes.json schema, render_map.py & <agent-embed> guide
 │   │   │   ├── format-spec.md             # [SI] / [H] / [H+SI] visual contract & manifest v3 schema
 │   │   │   ├── plan-template.md           # Living plan template (human prep, checkboxes, log)
@@ -161,7 +187,7 @@ video-skill/
 │       ├── SKILL.md
 │       └── references/
 │           └── evolve-protocol.md         # Anti-bloat, backup/rollback SOP & upstream redaction/consent rules
-├── plugin.json                            # Full Antigravity plugin manifest (v0.4.1)
+├── plugin.json                            # Full Antigravity plugin manifest (v0.5.0)
 ├── hooks.json                             # Deterministic lifecycle hooks
 ├── rules/AGENTS.md                        # Always-on guardrails
 ├── agents/

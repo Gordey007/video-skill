@@ -15,7 +15,7 @@ description: >-
 Execute, co-build, explain, or audit a dual-layer **Video Skill** tutorial cleanly and token-efficiently.
 Video Skills separate one video into two visual tracks:
 
-- **`[SI]`** — dark matte (`#06090D`) agent frames with purple `#8B3DFF` `[SI]` badge containing exact shell commands, schemas, and copy-paste-ready source code.
+- **`[SI]`** — dark matte (`#06090D`) agent frames with purple `#8B3DFF` `[SI]` badge containing exact shell commands, schemas, copy-paste-ready source code, or **visual setup slides** (annotated app/web screenshot + compact `AGENT REPLAY` selector/UIA/OCR recipe for 1-command deterministic execution).
 - **`[H]`** — bright white (`#FFFFFF`) or cinematic human frames covering architecture, intuition, and visual breakdowns.
 - **`[H+SI]`** — brushed-titanium hybrid frames (course disclaimers, format guides).
 
@@ -72,9 +72,12 @@ tmp/video-skill/
 Resolve relative paths from this `SKILL.md` directory (`<SKILL_DIR>`):
 
 - Extractor script: [process_video_skill.py](./scripts/process_video_skill.py)
+- Deterministic web replay (Patchright + CAPTCHA/auth HITL): [web_replay.py](./scripts/web_replay.py)
+- Deterministic desktop replay (Config -> UIA -> WinRT OCR -> HITL): [desktop_replay.py](./scripts/desktop_replay.py)
 - Deterministic map renderer: [render_map.py](./scripts/render_map.py)
 - Transcript cleaner: [clean_transcript.py](./scripts/clean_transcript.py)
 - Hook/state helper: [hooks_guard.py](./scripts/hooks_guard.py)
+- Web & desktop replay protocol: [replay-runners.md](./references/replay-runners.md)
 - Interactive map & Live Plan Graph spec: [interactive-map.md](./references/interactive-map.md)
 - Visual & classifier spec: [format-spec.md](./references/format-spec.md)
 - Living plan template: [plan-template.md](./references/plan-template.md)
@@ -103,6 +106,7 @@ The script automatically probes local tools (`environment`), builds the full chr
    - **Do NOT read `transcript.txt`** in `-si` mode unless a timeline segment's `transcript_excerpt` is empty.
    - **Conflict rule**: Whenever visual code/identifiers on a `[SI]` frame disagree with speech-to-text transcripts, **trust the `[SI]` frame**.
 3. **Separate Human Prerequisites from Agent Work** (read [hitl-protocol.md](./references/hitl-protocol.md) when accounts, OAuth, API keys, portals, or GUI installs appear), cross-checking `manifest.json -> environment.tools` so already-installed tools are skipped.
+   - **Visual `[SI]` `AGENT REPLAY` slides**: Whenever a `[SI]` frame displays an `AGENT REPLAY` (`si-replay/v1`) YAML block, transcribe it verbatim into `tmp/video-skill/recipes/<slug>.yaml` during Phase 2 (for `build`/`guide`, NEVER in `explain`) and reference it in `plan.md` so Phase 4 executes it in 1 CLI call (`web_replay.py` / `desktop_replay.py`) — keeping Human Prerequisites minimal (only true HITL checkpoints like Login/2FA/CAPTCHA, passwords, or `Allow` dialogs).
 4. Write `tmp/video-skill/map_notes.json` (tiny localized titles/summaries/tags for all `timeline[]` segments — using only `transcript_excerpt` for `[H]` chapters; see [interactive-map.md](./references/interactive-map.md)).
 5. For `--goal explain` or `--audit-only`, skip `plan.md` and jump to delivering the localized report (+ interactive map for `explain`).
 6. For `build` or `guide`, read [plan-template.md](./references/plan-template.md) and write the living `tmp/video-skill/plan.md`. Writing `plan.md` / `map_notes.json` auto-refreshes `tmp/video-skill/map.html` via hooks (if hooks are not active, run `render_map.py --lang <lang>`).
@@ -122,6 +126,7 @@ Proceed **only** after explicit user approval:
 
 1. Verify any completed human prerequisites (never print raw secret values or overwrite an existing user `.env`).
 2. Execute step-by-step (batched writes, OS adaptations, skipping already-detected tools). Update `- [x]` checkboxes and `## Execution Log` in `tmp/video-skill/plan.md` — hooks automatically keep the **Live Plan Graph** in `map.html` synced.
+   - **Visual `[SI]` `AGENT REPLAY` slides (web / desktop setup)**: Load [replay-runners.md](./references/replay-runners.md), save the extracted recipe to `tmp/video-skill/recipes/<slug>.yaml`, and run **`web_replay.py`** (Patchright over system Chrome) or **`desktop_replay.py`** (Config JSON -> Windows UIA -> WinRT OCR -> Maximize+rel_xy) in **1 command** instead of guessing clicks with LLM loops. On any `"status": "hitl"` (CAPTCHA, login, 2FA, `Allow`, or changed UI), immediately pause via `hooks_guard.py pause` and let the human finish fast.
 3. If the user clicks/pastes a `[H]` discussion prompt mid-run, delegate to `video-skill-tutor` (`flash`): discuss by transcript first (0 vision), and inspect a single `previews/h_*.jpg` only when explicitly requested.
 4. **Mid-Run HITL Blocker** (see [hitl-protocol.md](./references/hitl-protocol.md)): mark `- [!]`, log error in `plan.md`, run `python "<SKILL_DIR>/scripts/hooks_guard.py" pause "<WORKDIR>" "<reason>"`, send a numbered Human Action Request, and stop. On reply, verify, log resolution, amend `plan.md` if needed, and resume.
 

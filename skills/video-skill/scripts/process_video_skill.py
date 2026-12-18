@@ -77,6 +77,7 @@ class SampledMeta:
     purple_ratio: float
     badge_aspect: float
     badge_white_ratio: float
+    border_dark_ratio: float
     content_thumb: Any  # downscaled uint8 grayscale content ROI
     text_mask: Any      # downscaled uint8 binary mask (0 or 1) for [SI] IoU dedupe
     content_mean: float
@@ -323,6 +324,17 @@ def _measure_sample(cv2: Any, np: Any, frame: Any, frame_idx: int, timestamp_sec
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     mean_b = float(np.mean(gray))
     dark_ratio = float(np.mean(gray <= SI_DARK_PIXEL_CUTOFF))
+    # Outer safe-area matte margins (#06090D <= 22): separates [SI] (0.98-1.00) from [H+SI] titanium (~0.04) and cinema (<0.60)
+    bw_strip = max(1, int(w * 0.03))
+    bh_top = max(1, int(h * 0.025))
+    bh_bot = max(1, int(h * 0.04))
+    border_pixels = np.concatenate([
+        gray[:, :bw_strip].ravel(),
+        gray[:, w - bw_strip:].ravel(),
+        gray[:bh_top, :].ravel(),
+        gray[h - bh_bot:, :].ravel(),
+    ])
+    border_dark_ratio = float(np.mean(border_pixels <= 22))
 
     # Top-right badge ROI
     by1, by2 = int(h * BADGE_Y_RANGE[0]), max(int(h * BADGE_Y_RANGE[1]), int(h * BADGE_Y_RANGE[0]) + 1)
@@ -378,6 +390,7 @@ def _measure_sample(cv2: Any, np: Any, frame: Any, frame_idx: int, timestamp_sec
         purple_ratio=purple_ratio,
         badge_aspect=badge_aspect,
         badge_white_ratio=badge_white_ratio,
+        border_dark_ratio=border_dark_ratio,
         content_thumb=thumb,
         text_mask=text_mask,
         content_mean=content_mean,
@@ -402,7 +415,15 @@ def _classify_samples(
                     s.mean_brightness <= SI_MAX_MEAN_BRIGHTNESS
                     and s.dark_ratio >= SI_MIN_DARK_PIXEL_RATIO
                 )
-                if is_dark_matte and not is_wide_hybrid_badge:
+                # Visual [SI] screenshot+recipe slide: compact purple [SI] pill + true #06090D matte outer border
+                # (excludes brushed-titanium [H+SI] border ~0.04 and purple-lit cinema clips <0.60 even if inner screenshot is white).
+                is_visual_si = (
+                    (not is_wide_hybrid_badge)
+                    and s.border_dark_ratio >= 0.85
+                    and s.badge_white_ratio < 0.02
+                    and s.mean_brightness <= 155.0
+                )
+                if (is_dark_matte and not is_wide_hybrid_badge) or is_visual_si:
                     s.frame_type = "si"
                 else:
                     s.frame_type = "h+si"
@@ -438,7 +459,14 @@ def _frames_are_same_slide(
             return True
         xor = int(np.sum((a.text_mask ^ b.text_mask) > 0))
         jaccard_diff = xor / union
-        return jaccard_diff < si_iou_diff
+        if jaccard_diff >= si_iou_diff:
+            return False
+        # Visual [SI] slides with embedded screenshots share large bright regions in text_mask;
+        # require grayscale content similarity as well so two distinct screenshots never collapse.
+        if a.dark_ratio < SI_MIN_DARK_PIXEL_RATIO or b.dark_ratio < SI_MIN_DARK_PIXEL_RATIO:
+            gray_diff = float(np.mean(cv2.absdiff(a.content_thumb, b.content_thumb)))
+            return gray_diff < h_diff
+        return True
 
     # [H] and [H+SI]: grayscale content-ROI mean absdiff
     diff = float(np.mean(cv2.absdiff(a.content_thumb, b.content_thumb)))

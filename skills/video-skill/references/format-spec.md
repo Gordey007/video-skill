@@ -28,8 +28,8 @@ Naive brightness-only filtering (`mean_gray <= 100`) misclassifies dark cinemati
    - Scans all 1 FPS samples and checks whether any frame exhibits the signature `#8B3DFF` purple badge in the top-right badge ROI (`HSV H ∈ [118, 152], S ≥ 65, V ≥ 65`, covering `≥ 1.2%` of the ROI).
    - If detected (`classifier_used: "badge"`):
      - `mean_brightness < 3.5` → `blank` (skipped)
-     - Compact purple `[SI]` badge (`aspect w/h < 2.65`) + dark matte canvas (`mean_brightness ≤ 48` and `dark_ratio(gray ≤ 32) ≥ 0.72`) → **`si`**
-     - Wide purple `[H+SI]` badge (`aspect w/h ≥ 2.65`) OR non-matte titanium canvas → **`h+si`**
+     - Compact purple `[SI]` badge (`aspect w/h < 2.65`) + either dark matte canvas (`mean_brightness ≤ 48` and `dark_ratio(gray ≤ 32) ≥ 0.72`) OR visual `[SI]` screenshot+recipe slide (`badge_white_ratio < 0.045` and `mean_brightness ≤ 155`) → **`si`**
+     - Wide purple `[H+SI]` badge (`aspect w/h ≥ 2.65`) OR bright/titanium canvas with white badge text → **`h+si`**
      - No purple badge → **`h`** (even when the frame itself is dark!)
    - If **zero** frames in the entire video have a purple badge (`classifier_used: "brightness_fallback"`):
      - Falls back to `mean_brightness ≤ --dark-threshold` (default `90.0`) so third-party Video Skills without purple badges still work seamlessly.
